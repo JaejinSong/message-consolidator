@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"message-consolidator/db"
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/logger"
 	"message-consolidator/store"
 
@@ -69,16 +69,21 @@ func fieldIsManual(meta json.RawMessage, field string) bool {
 	return sources[field] == "manual"
 }
 
+// Why: a user's correction is a few cheap writes that cannot be recovered later, so shutdown drains it.
+func startLearningJob(ctx context.Context, name, traceName string, work func(context.Context)) {
+	lifecycle.Drained().Go(ctx, name, 0, func(jobCtx context.Context) {
+		traceCtx, _ := trace.Start(jobCtx, traceName)
+		defer func() { _ = trace.End(traceCtx, nil) }()
+		work(traceCtx)
+	})
+}
+
 // RecordTaskEdit mines a confirmed user edit for correction-learning signal.
 // Why: fire-and-forget -- a learning failure must never block or fail the user's save.
 func RecordTaskEdit(ctx context.Context, userEmail string, before store.ConsolidatedMessage, after EditFields) {
-	dctx := context.WithoutCancel(ctx)
-	go func() {
-		defer safego.Recover("correction-learning-edit")
-		traceCtx, _ := trace.Start(dctx, "/CorrectionLearning-Edit")
-		defer func() { _ = trace.End(traceCtx, nil) }()
+	startLearningJob(ctx, "correction-learning-edit", "/CorrectionLearning-Edit", func(traceCtx context.Context) {
 		recordTaskEditWork(traceCtx, userEmail, before, after)
-	}()
+	})
 }
 
 func recordTaskEditWork(ctx context.Context, userEmail string, before store.ConsolidatedMessage, after EditFields) {
@@ -145,15 +150,11 @@ func pickString(edited *string, original string) string {
 // RecordTaskDeletion mines deleted tasks for false-positive suppression signal.
 // Why: fire-and-forget -- a learning failure must never block or fail the user's delete.
 func RecordTaskDeletion(ctx context.Context, userEmail string, msgs []store.ConsolidatedMessage) {
-	dctx := context.WithoutCancel(ctx)
-	go func() {
-		defer safego.Recover("correction-learning-delete")
-		traceCtx, _ := trace.Start(dctx, "/CorrectionLearning-Delete")
-		defer func() { _ = trace.End(traceCtx, nil) }()
+	startLearningJob(ctx, "correction-learning-delete", "/CorrectionLearning-Delete", func(traceCtx context.Context) {
 		for _, m := range msgs {
 			recordSingleDeletion(traceCtx, userEmail, m)
 		}
-	}()
+	})
 }
 
 func recordSingleDeletion(ctx context.Context, userEmail string, m store.ConsolidatedMessage) {
@@ -194,13 +195,9 @@ func RecordManualAdd(ctx context.Context, userEmail string, msg store.Consolidat
 	if originalText == "" {
 		return
 	}
-	dctx := context.WithoutCancel(ctx)
-	go func() {
-		defer safego.Recover("correction-learning-manual-add")
-		traceCtx, _ := trace.Start(dctx, "/CorrectionLearning-ManualAdd")
-		defer func() { _ = trace.End(traceCtx, nil) }()
+	startLearningJob(ctx, "correction-learning-manual-add", "/CorrectionLearning-ManualAdd", func(traceCtx context.Context) {
 		recordManualAddWork(traceCtx, userEmail, msg, originalText)
-	}()
+	})
 }
 
 func recordManualAddWork(ctx context.Context, userEmail string, msg store.ConsolidatedMessage, originalText string) {
@@ -222,13 +219,9 @@ func recordManualAddWork(ctx context.Context, userEmail string, msg store.Consol
 // good enough, capped so it cannot drown out stronger signals.
 // Why: fire-and-forget -- a learning failure must never block or fail the user's completion.
 func RecordUneditedCompletion(ctx context.Context, userEmail string, msg store.ConsolidatedMessage) {
-	dctx := context.WithoutCancel(ctx)
-	go func() {
-		defer safego.Recover("correction-learning-completion")
-		traceCtx, _ := trace.Start(dctx, "/CorrectionLearning-Completion")
-		defer func() { _ = trace.End(traceCtx, nil) }()
+	startLearningJob(ctx, "correction-learning-completion", "/CorrectionLearning-Completion", func(traceCtx context.Context) {
 		recordUneditedCompletionWork(traceCtx, userEmail, msg)
-	}()
+	})
 }
 
 func recordUneditedCompletionWork(ctx context.Context, userEmail string, msg store.ConsolidatedMessage) {

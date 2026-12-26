@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"message-consolidator/channels"
 	"message-consolidator/config"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/internal/primes"
 	"message-consolidator/internal/safego"
 	"message-consolidator/logger"
@@ -87,13 +88,13 @@ func StartBackgroundScanner(ctx context.Context) <-chan struct{} {
 }
 
 func startBackgroundLoops(ctx context.Context, loops []*primeLoop) <-chan struct{} {
-	lifecycle := newScannerLifecycle(ctx)
+	owner := lifecycle.New(ctx)
 	scannerLifecycleState.Lock()
-	scannerLifecycleState.current = lifecycle
+	scannerLifecycleState.current = owner
 	scannerLifecycleState.Unlock()
-	lifecycle.start(ctx, func(context.Context) {
+	owner.Go(ctx, "scanner-loops", 0, func(context.Context) {
 		var wg sync.WaitGroup
-		loopCtx := context.WithValue(ctx, lifecycleContextKey{}, lifecycle)
+		loopCtx := context.WithValue(ctx, lifecycleContextKey{}, owner)
 		for _, l := range loops {
 			first := l.pickNext()
 			wg.Add(1)
@@ -101,7 +102,7 @@ func startBackgroundLoops(ctx context.Context, loops []*primeLoop) <-chan struct
 		}
 		wg.Wait()
 	})
-	return lifecycle.done
+	return owner.Done()
 }
 
 func RunAllScans(ctx context.Context, wg *sync.WaitGroup) {

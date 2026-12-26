@@ -5,40 +5,41 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"message-consolidator/internal/lifecycle"
 )
 
-func TestLifecycleWaitsForDetachedJob(t *testing.T) {
+func TestDetachedJobsStayWithTheirOwner(t *testing.T) {
 	root, cancel := context.WithCancel(context.Background())
-	l := newScannerLifecycle(root)
-	entered, release := make(chan context.Context, 1), make(chan struct{})
-	scan, stopScan := context.WithCancel(context.WithValue(context.Background(), lifecycleTestKey{}, "value"))
-	if !l.start(scan, func(ctx context.Context) { entered <- ctx; <-release }) {
+	owner := lifecycle.New(root)
+	ctx := context.WithValue(context.Background(), lifecycleContextKey{}, owner)
+	entered, release := make(chan struct{}), make(chan struct{})
+	accepted := startDetached(ctx, func(jobCtx context.Context) {
+		// Why: a job spawned by a detached job must land on the same owner, not the package global.
+		if !startDetached(jobCtx, func(context.Context) { close(entered); <-release }) {
+			t.Error("nested job rejected")
+		}
+	})
+	if !accepted {
 		t.Fatal("job rejected")
 	}
-	job := <-entered
-	stopScan()
-	if job.Err() != nil || job.Value(lifecycleTestKey{}) != "value" {
-		t.Fatal("scan cancellation or values propagated incorrectly")
-	}
+	<-entered
 	cancel()
-	<-job.Done()
-	select {
-	case <-l.done:
-		t.Fatal("done closed before job returned")
-	default:
-	}
-	if l.start(context.Background(), func(context.Context) { t.Error("rejected job ran") }) {
+	if startDetached(ctx, func(context.Context) { t.Error("rejected job ran") }) {
 		t.Fatal("job accepted after shutdown")
+	}
+	select {
+	case <-owner.Done():
+		t.Fatal("done closed before nested job returned")
+	default:
 	}
 	close(release)
 	select {
-	case <-l.done:
+	case <-owner.Done():
 	case <-time.After(time.Second):
 		t.Fatal("job did not drain")
 	}
 }
-
-type lifecycleTestKey struct{}
 
 func TestBackgroundLoopDrainsBeforeDone(t *testing.T) {
 	root, cancel := context.WithCancel(context.Background())
@@ -57,32 +58,5 @@ func TestBackgroundLoopDrainsBeforeDone(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("loop did not drain")
-	}
-}
-
-func TestLifecycleConcurrentAdmissionDrainsAcceptedJobs(t *testing.T) {
-	root, cancel := context.WithCancel(context.Background())
-	l := newScannerLifecycle(root)
-	var admissions sync.WaitGroup
-	var jobs sync.WaitGroup
-	release := make(chan struct{})
-	for range 100 {
-		admissions.Add(1)
-		go func() {
-			defer admissions.Done()
-			jobs.Add(1)
-			if !l.start(context.Background(), func(context.Context) { defer jobs.Done(); <-release }) {
-				jobs.Done()
-			}
-		}()
-	}
-	cancel()
-	admissions.Wait()
-	close(release)
-	jobs.Wait()
-	select {
-	case <-l.done:
-	case <-time.After(time.Second):
-		t.Fatal("accepted jobs did not drain")
 	}
 }

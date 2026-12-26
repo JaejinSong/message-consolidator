@@ -12,6 +12,7 @@ import (
 	"message-consolidator/channels"
 	"message-consolidator/config"
 	"message-consolidator/handlers"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/internal/safego"
 	"message-consolidator/logger"
 	"message-consolidator/scanner"
@@ -55,8 +56,16 @@ func main() {
 
 	logger.StartLogRotator(ctx, lumberjackLogger)
 
+	jobs := lifecycle.Jobs{Interruptible: lifecycle.New(ctx), Drained: lifecycle.New(context.WithoutCancel(ctx))}
+	lifecycle.Install(jobs)
+
 	if err := store.InitDB(ctx, cfg); err != nil {
 		log.Fatalf("DB Init failed: %v", err)
+	}
+	if n, err := store.FailInterruptedReports(ctx); err != nil {
+		logger.Warnf("[INIT] failed to release interrupted reports: %v", err)
+	} else if n > 0 {
+		logger.Infof("[INIT] marked %d interrupted reports as failed", n)
 	}
 	// Why: load the AES key for at-rest OAuth/session token encryption before any token I/O.
 	store.InitTokenEncryption()
@@ -88,10 +97,10 @@ func main() {
 	api.Digest = scanner.TriggerDigest
 	api.WeeklyDispatch = scanner.TriggerWeeklyReport
 
-	srv, lifecycle := setupApp(ctx, cfg, api)
+	srv, app := setupApp(ctx, cfg, api)
 
 	waitForShutdownSignal()
-	if err := runShutdown(shutdownSteps{drainHTTP: drainServer(srv), cancelBackground: cancel, backgroundDone: lifecycle.scannerDone, disconnectClients: disconnectClients, bootDone: lifecycle.bootDone, notionDone: lifecycle.notionDone, notionFlush: lifecycle.notionFlush, flush: flushInMemoryData, closeDB: closeDB}, shutdownBudget); err != nil {
+	if err := runShutdown(shutdownSteps{drainHTTP: drainServer(srv), cancelBackground: cancel, backgroundDone: app.scannerDone, disconnectClients: disconnectClients, bootDone: app.bootDone, notionDone: app.notionDone, notionFlush: app.notionFlush, interruptibleDone: jobs.Interruptible.Done(), drainJobs: drainJobs(jobs.Drained), flush: flushInMemoryData, closeDB: closeDB}, shutdownBudget); err != nil {
 		logger.Errorf("[SHUTDOWN] shutdown failed: %v", err)
 		return
 	}
@@ -160,6 +169,9 @@ func waitForShutdownSignal() {
 // Why: One budget shared by HTTP drain and scanner wait; prime seconds per project preference, just above the former 30s.
 const shutdownBudget = 31 * time.Second
 
+// Why: bounds the wait for user-facing jobs so one stuck job cannot consume the flush's share of the budget.
+const jobDrainGrace = 7 * time.Second
+
 // shutdownSteps injects each teardown action so runShutdown ordering is testable without real clients.
 type shutdownSteps struct {
 	drainHTTP         func(context.Context) error
@@ -169,6 +181,8 @@ type shutdownSteps struct {
 	bootDone          <-chan struct{}
 	notionDone        <-chan struct{}
 	notionFlush       func(context.Context) error
+	interruptibleDone <-chan struct{}
+	drainJobs         func(context.Context) error
 	flush             func(context.Context) error
 	closeDB           func() error
 }
@@ -193,6 +207,13 @@ func runShutdown(steps shutdownSteps, budget time.Duration) error {
 	}
 	if err := runShutdownPhase(ctx, steps.disconnectClients); err != nil {
 		return fmt.Errorf("disconnect clients: %w", err)
+	}
+	if err := waitShutdownDone(ctx, steps.interruptibleDone); err != nil {
+		return fmt.Errorf("interruptible jobs: %w", err)
+	}
+	// Why: admission closes only here because HTTP handlers, the scanner and interruptible jobs all start drained jobs.
+	if err := runShutdownPhase(ctx, steps.drainJobs); err != nil {
+		return fmt.Errorf("drain jobs: %w", err)
 	}
 	if err := waitShutdownDone(ctx, steps.notionDone); err != nil {
 		return fmt.Errorf("notion loop: %w", err)
@@ -251,6 +272,10 @@ func drainServer(srv *http.Server) func(context.Context) error {
 		}
 		return err
 	}
+}
+
+func drainJobs(owner *lifecycle.Owner) func(context.Context) error {
+	return func(ctx context.Context) error { return owner.Drain(ctx, jobDrainGrace) }
 }
 
 func disconnectClients(ctx context.Context) error {

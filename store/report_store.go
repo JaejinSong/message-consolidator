@@ -2,11 +2,12 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"message-consolidator/db"
 	"time"
 )
 
-// GetReportByDateRange retrieves a report matching both start and end dates exactly.
+// GetReportByDateRange retrieves the first non-failed report matching both dates exactly.
 func GetReportByDateRange(ctx context.Context, email, start, end string) (*Report, error) {
 	row, err := db.New(GetDB()).GetReportByDate(ctx, db.GetReportByDateParams{
 		UserEmail: email, StartDate: start, EndDate: end,
@@ -69,6 +70,17 @@ func UpdateReportStatus(ctx context.Context, status, viz string, isTruncated boo
 		ID:            int64(id),
 		UserEmail:     email,
 	})
+}
+
+// FailInterruptedReports fails every report still processing and returns how many it changed.
+// Why: generation lives only in the backend process, so with a single instance any such row at boot was
+// orphaned by the previous one. Call it from server boot only; mc-util may run next to a live server.
+func FailInterruptedReports(ctx context.Context) (int64, error) {
+	n, err := db.New(GetDB()).FailProcessingReports(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("fail interrupted reports: %w", err)
+	}
+	return n, nil
 }
 
 // Why: Persists a specific language translation for a given report metadata entry.

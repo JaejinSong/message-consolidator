@@ -25,6 +25,18 @@ func (q *Queries) DeleteReport(ctx context.Context, arg DeleteReportParams) erro
 	return err
 }
 
+const failProcessingReports = `-- name: FailProcessingReports :execrows
+UPDATE reports SET status = 'failed' WHERE status = 'processing'
+`
+
+func (q *Queries) FailProcessingReports(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, failProcessingReports)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getMessagesForReport = `-- name: GetMessagesForReport :many
 SELECT
     m.id, m.user_email, m.source, m.room,
@@ -165,6 +177,9 @@ SELECT r.id, r.user_email, r.start_date, r.end_date, r.visualization, r.status, 
 FROM reports r
 LEFT JOIN report_translations rt ON r.id = rt.report_id AND rt.language_code = 'en'
 WHERE r.user_email = ? AND r.start_date = ? AND r.end_date = ?
+  AND COALESCE(r.status, 'completed') != 'failed'
+ORDER BY r.id
+LIMIT 1
 `
 
 type GetReportByDateParams struct {
@@ -185,6 +200,7 @@ type GetReportByDateRow struct {
 	Summary       string         `json:"summary"`
 }
 
+// Why: a failed row must not hide the report regenerated for the same dates.
 func (q *Queries) GetReportByDate(ctx context.Context, arg GetReportByDateParams) (GetReportByDateRow, error) {
 	row := q.db.QueryRowContext(ctx, getReportByDate, arg.UserEmail, arg.StartDate, arg.EndDate)
 	var i GetReportByDateRow

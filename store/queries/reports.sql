@@ -9,10 +9,14 @@ VALUES (?, ?, ?)
 ON CONFLICT(report_id, language_code) DO UPDATE SET summary = EXCLUDED.summary;
 
 -- name: GetReportByDate :one
+-- Why: a failed row must not hide the report regenerated for the same dates.
 SELECT r.id, r.user_email, r.start_date, r.end_date, r.visualization, r.status, r.is_truncated, r.created_at, COALESCE(rt.summary, '') as summary
 FROM reports r
 LEFT JOIN report_translations rt ON r.id = rt.report_id AND rt.language_code = 'en'
-WHERE r.user_email = ? AND r.start_date = ? AND r.end_date = ?;
+WHERE r.user_email = ? AND r.start_date = ? AND r.end_date = ?
+  AND COALESCE(r.status, 'completed') != 'failed'
+ORDER BY r.id
+LIMIT 1;
 
 -- name: GetMessagesForReport :many
 -- Why: updated_at is NULL for any task never re-touched after creation, and a NULL
@@ -70,6 +74,9 @@ WHERE report_id IN (sqlc.slice('report_ids'));
 
 -- name: UpdateReportStatus :exec
 UPDATE reports SET status = ?, visualization = ?, is_truncated = ? WHERE id = ? AND user_email = ?;
+
+-- name: FailProcessingReports :execrows
+UPDATE reports SET status = 'failed' WHERE status = 'processing';
 
 -- name: DeleteReport :exec
 DELETE FROM reports WHERE id = ? AND user_email = ?;
