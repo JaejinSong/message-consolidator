@@ -307,7 +307,7 @@ defer safego.Recover("scanner-room-extract")
 
 `Recover(name)`은 패닉 발생 시 스택 트레이스를 `logger.Errorf("[PANIC] goroutine %q recovered: ...")` 형식으로 기록하고 프로세스 종료를 방지합니다. **정상 리턴 시 no-op**입니다.
 
-적용 범위 (완료 기준): 모든 `go func(...)` fire-and-forget 진입점 — 스캐너 루프, 리포트 생성, 임베딩 큐, Slack 이벤트, 종료 훅 (`shutdown-disconnect`, `shutdown-flush`), AI 추론 로그 (`ai-log-inference`), identity proposal job.
+적용 범위 (완료 기준): 모든 `go func(...)` fire-and-forget 진입점 — 스캐너 루프와 채널 고루틴은 직접 `Recover`를 걸고, 리포트 생성·Slack 이벤트·AI 추론 로그·identity proposal 같은 분리 작업은 `internal/lifecycle`의 `Owner.Go`가 대신 겁니다.
 
 ### 5-6. 로거 선택 결정표
 

@@ -394,7 +394,7 @@ expected := "v0=" + hex.EncodeToString(mac.Sum(nil))
 ### XSS
 
 - `session_token`은 `HttpOnly: true` — JS로 접근 불가
-- 프론트엔드 렌더링은 Vite + TypeScript (DOM innerHTML 직접 삽입 회피 패턴)
+- 렌더러는 `innerHTML`을 사용하므로 외부 유래 문자열을 이스케이프한 뒤 삽입한다. 마크다운은 `src/utils/safe-markdown.ts`가 raw HTML을 문자로 표시하고, 안전하지 않은 링크 스킴을 막고, 이미지를 대체 텍스트로 바꾼다. 회귀 테스트: `src/xss-sinks.test.ts`
 - CSP(Content-Security-Policy) 헤더는 Caddyfile에 명시되어 있지 않음 — 미구현
 
 ### SQL Injection

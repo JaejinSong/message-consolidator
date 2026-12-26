@@ -25,8 +25,8 @@ Serena 심볼·참조와 실제 호출 경로를 근거로 검토했습니다. �
 | ID | 초기 우선순위 | 항목 | 독립 리뷰 결과 | 상태 |
 | --- | --- | --- | --- | --- |
 | R1 | 높음 | subtask 변경의 트랜잭션 경계 | 코드 리뷰 발견 후 호출 인수 재확인 | 구현·테스트 완료; 운영 Turso 쓰기·실 SDK 운영 검증 대기 |
-| R2 | 높음 | commit과 캐시 무효화·갱신의 순서 | 코드 리뷰 발견 | 구현·commit failure 결정 테스트 완료, Astra 리뷰 승인; 모든 invalidate caller 감사는 Open |
-| R3 | 높음 | 종료 절차의 소유권과 작업 대기 | 아키텍처 리뷰 발견 | 구현·scanner race/build/lint 및 Astra 리뷰 승인; 기존 boot cache refresh는 범위 밖 Open |
+| R2 | 높음 | commit과 캐시 무효화·갱신의 순서 | 코드 리뷰 발견 | 구현·commit failure 결정 테스트 완료, Astra 리뷰 승인; 2026-12-26 `store.RunMessageTx`로 통일 |
+| R3 | 높음 | 종료 절차의 소유권과 작업 대기 | 아키텍처 리뷰 발견 | 구현·scanner race/build/lint 및 Astra 리뷰 승인; 2026-12-26 boot cache refresh와 분리 작업까지 join |
 | R4 | 중간 | 완료 규칙과 화면 반영 경로 분산 | 두 리뷰 공통 발견 | 구현 및 리뷰 승인 |
 | R5 | 중간 | AI 서비스 중복 조립과 초기화 실패 범위 | 두 리뷰 공통 발견 | 구현 및 최종 독립 리뷰 승인 |
 | R6 | 중간 | 프런트 완료 명령과 렌더링 중복 | 아키텍처 리뷰 발견 | 구현 및 최종 독립 리뷰 승인; 두 renderer 회귀 RED→GREEN |
@@ -347,3 +347,32 @@ R1–R6 구현은 현재 working tree에 있으며 아직 커밋되지 않았습
 최종 전체 Go 검증 `go test -race -tags regression -coverprofile=/tmp/message-consolidator-coverage-20261103.out ./...`는 exit 0으로 모든 패키지가 통과했습니다. `go tool cover -func`의 전체 statement coverage는 **57.2%**입니다. 이는 기존 전체 코드 coverage이며 80% 기준을 충족했다고 주장하지 않습니다. 이 회차에서는 전체 코드 coverage 확장을 수행하지 않았습니다. `node tests/verify-loading-ui.cjs`도 exit 0입니다. 최종 `golangci-lint run`과 `goimports -l`도 exit 0이며 goimports 출력은 비었습니다. `git diff --check`도 출력 없이 통과했습니다. R2 commit-failure 전용 테스트는 실제 commit error, DB rollback, cache invalidation 생략을 확인했습니다.
 
 별도 Open: 기존 [store/db.go](store/db.go)의 boot cache refresh goroutine은 join되지 않습니다. 현재 회차의 종료 변경으로 새로 생긴 회귀는 아닙니다. 운영 Turso 쓰기 검증과 실 SDK 운영 기능 검증은 수행하지 않았습니다. 2026-11-03 (KST)에는 `deploy.sh all`로 프런트엔드와 백엔드 이미지 `20261103075522`를 배포했습니다. 배포 전 Go·AI 회귀·Vitest 검사와 빌드, 배포 후 HTTPS health 200/OK·정적 자산 200·비인증 API 401을 확인했고, 로컬 빌드와 운영 바이너리 및 HTML의 SHA-256이 일치했습니다. 백엔드 재시작 횟수는 0이며 panic/fatal/SQL scan 오류는 없었습니다. 별도 운영 확인 항목으로 Slack 봇이 어떤 채널에도 가입되지 않았다는 스캔 오류가 기록됐습니다.
+
+## 2026-12-26 아키텍처 개선 회차
+
+R1–R6 작업 트리의 스냅샷(`86a10e1`) 위에서 다섯 브랜치를 병렬로 구현하고 `arch/integration-20261226`에 병합했습니다. 푸시와 배포는 하지 않았습니다. 위 기록의 줄번호와 `runTaskTx`·`withTx` 언급은 당시 코드 기준입니다.
+
+| 작업 | 커밋 | 해소한 항목 |
+|---|---|---|
+| 캐시·트랜잭션 | `b35ec92`, `92a3925` | R2의 `withTx`/`runTaskTx` 의미 차이. `store.RunMessageTx` 하나로 합치고 commit 뒤에만 무효화 |
+| 백그라운드 수명주기 | `ba07bf0` | R3의 boot cache refresh join. 리포트·번역·Slack 봇·교정 학습 작업의 종료 처리, 중단된 리포트 복구 |
+| 계층·CI | `ef87b3f`, `7dcbb1c` | 핸들러에 있던 교정·약속 로직을 서비스로 이동, `depguard`와 `test.yml` 추가 |
+| 프런트엔드 | `b10cf72`, `f55421c`, `799f625` | XSS 차단, `app.ts` 분리, 병합 대화상자 오류 수정 |
+| 메시지 유실 | `f854de7` | 태스크 저장 실패 시 WhatsApp·Slack·Gmail 재시도 |
+
+검증(통합 코드 기준): `go build ./...`, `go vet ./...`, `go test ./...`, `go test -race ./...`, `golangci-lint run`(0건), `tsc --noEmit`, Vitest 42 files / 628 tests, `npm run lint`, `vite build` 모두 통과했습니다.
+
+확인하지 못한 것: 브라우저 동작, 실제 프로세스에 SIGTERM을 보낸 종료, `test.yml`의 GitHub 실행, `-tags regression` 테스트, 운영 Turso 쓰기.
+
+### Open
+
+- `deploy.sh`의 `docker rm -f`가 종료 절차를 건너뜁니다.
+- `CompletionService`의 신규 추출 fallback은 저장에 실패해도 처리됨을 반환합니다.
+- Telegram·LINE은 저장 실패를 재시도하지 못합니다.
+- 연락처 저장 고루틴 3곳은 종료 시 대기하지 않습니다.
+- AI가 만든 `metadata`가 서버 전용 키 검사 없이 저장됩니다(정적 확인, 재현하지 않음).
+- `channels/gmail_scan.go`가 `services`를 import합니다.
+- `services/daily_digest_service.go`가 `SelectStalled` 오류를 무시합니다.
+- `lint.yml`은 Go 1.25, `go.mod`는 1.26.0입니다.
+- Slack에서 한 완료를 교정 학습에 반영할지 정책 결정이 필요합니다.
+- CSP 헤더가 없습니다.

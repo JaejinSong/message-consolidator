@@ -230,7 +230,7 @@ Key invariants:
 - `handleResolve` checks `resolvedPrefixMarker` (`"[Resolved:"`) before
   appending — duplicate AI signals or completion-service/scanner overlap never
   writes the prefix twice.
-- `handleUpdate` wraps its statements in `runTaskTx` — if the caller passes a
+- `handleUpdate` wraps its statements in `store.RunMessageTx` — if the caller passes a
   `*sql.Tx`, the existing transaction is reused; otherwise a new one starts.
 - `applyAssigneeChange` (Phase J Path B): `@mention` reassignment bumps
   `assigned_at` to the trigger envelope timestamp. Same assignee = no-op.
@@ -294,7 +294,11 @@ falsely closing a task that only the actual assignee should close.
 
 Subtask completion policy now lives in `TasksService`; the Store performs guarded writes and invalidates the full cache after mutation. The parent task is not reopened when a subtask is unchecked. If the parent completion update fails, the child change succeeds and the failure is logged. Completion endpoints return both `{user, task}`; the task response removes original text with `StripOriginalText` and carries `has_original`. Automatic subtask completion does not emit a new learning event.
 
-The package-level `runTaskTx` invalidates the user's cache after a commit it owns succeeds. For a caller-owned transaction, the caller remains responsible for invalidation after commit.
+`store.RunMessageTx` invalidates the user's cache after a commit it owns succeeds. For a caller-owned transaction, the caller remains responsible for invalidation after commit (→ [04-data-layer.md §6.1](04-data-layer.md#61-트랜잭션-패턴)).
+
+### User corrections and commitments (2026-12-26)
+
+`task_corrections.go` owns the write and the follow-up correction learning for user edits (`CorrectTask`), manual tasks (`CreateManualTask`) and deletions (`DeleteTasks`); `commitments.go` builds the commitments board (`ListCommitments`). Handlers only validate input and shape the response. Learning jobs run on `lifecycle.Drained()`, so a shutdown lets them finish. Completions made from Slack do not feed correction learning yet (Open: policy decision).
 
 ## 3. Consolidate — Pre-Persistence Deduplication
 
@@ -374,11 +378,16 @@ three injected components:
 2. fetchAndFilterMessages   // GetMessagesForReport + date boundary filter
 3. sanitizeMessages         // bulk contact resolution, eliminates N+1 queries
 4. store.SaveReport         // create placeholder with status=processing
-5. go processAsyncReport    // background: PrepareLogsForAI → Summarize → SaveTranslation → UpdateStatus
+5. lifecycle.Interruptible  // background processAsyncReport: PrepareLogsForAI → Summarize → SaveTranslation → UpdateStatus
 ```
 
 Step 5 is synchronous in test mode (`isTest=true`) so tests can assert the
 final state without polling.
+
+**Failure and restart:** an error, panic or shutdown before the summary is saved marks
+the row `failed`. At server boot, `store.FailInterruptedReports` fails every row still
+`processing`, which assumes a single backend instance. `GetReportByDate` ignores
+`failed` rows, so the same dates can be generated again.
 
 **`PrepareLogsForAI`** (`reports_prepare.go`) formats messages into a structured line format:
 

@@ -612,26 +612,28 @@ SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?
 
 **한국어:** `store/` 는 두 가지 트랜잭션 헬퍼를 제공합니다.
 
-**`RunInTx`** — 독립 트랜잭션이 필요한 호출처:
+**`RunInTx`** — 독립 트랜잭션. 락 오류면 롤백 후 콜백 전체를 다시 실행하므로 `fn`은 멱등이어야 합니다. 롤백은 `defer`로 걸려 있어 `fn`이 패닉해도 트랜잭션이 남지 않습니다.
+
+**`RunMessageTx`** — `messages` 쓰기의 단일 진입점 ([`store/message_tx.go`](../../store/message_tx.go)):
 ```go
-// store/db.go
-func RunInTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-    tx, _ := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelDefault})
-    if err := fn(tx); err != nil { _ = tx.Rollback(); return err }
-    return tx.Commit()
+func RunMessageTx(ctx context.Context, q Querier, email string, fn func(Querier) error) error {
+    if isCallerTx(q) {
+        return fn(q)
+    }
+    if err := RunInTx(ctx, func(tx *sql.Tx) error { return fn(tx) }); err != nil {
+        return err
+    }
+    InvalidateCache(email)
+    return nil
 }
 ```
 
-**`withTx`** — 트랜잭션 전파 패턴 (caller가 tx를 전달하면 재사용, nil이면 신규 시작):
-```go
-// store/message_save.go
-func withTx(ctx context.Context, q Querier, fn func(q Querier) error) error {
-    if q == nil { return RunInTx(ctx, func(tx *sql.Tx) error { return fn(tx) }) }
-    return fn(q)
-}
-```
+| 전달한 `q` | 트랜잭션 | 캐시 무효화 |
+|---|---|---|
+| `*sql.Tx` | 호출자 것을 재사용 | 호출자가 commit 뒤 수행 |
+| `nil` 또는 `*sql.DB` | 여기서 시작·재시도·commit | commit 성공 뒤 자동 수행 |
 
-**English:** `withTx` enables the store layer to participate in a caller-supplied transaction. This is how `MergeTasksWithTitle` coordinates multi-statement updates — it opens its own `sql.Tx`, passes it down, and commits once all steps succeed.
+**English:** `RunMessageTx` is the single entry point for `messages` writes in both `store` and `services`. A `*sql.Tx` stays the caller's to commit and then invalidate; `nil` or a `*sql.DB` opens a retried transaction here and invalidates the user's cache only after a successful commit.
 
 **한국어:** `Querier` 인터페이스 (`store/db.go`) 는 `sql.DB` 와 `sql.Tx` 양쪽을 허용합니다. 메서드 7개를 노출하는 이유: `database/sql` 표준 라이브러리가 `DB` 와 `Tx` 의 공통 supertype을 제공하지 않아 sqlc 호출 위임에 필요한 7개를 모두 선언해야 합니다.
 
@@ -672,16 +674,17 @@ _, err, _ := sfGroup.Do(sfKey, func() (any, error) {
 
 **한국어:** 두 가지 무효화 함수로 범위를 제한합니다:
 
-- `InvalidateCacheActive(email)` — 활성 메시지 캐시만 삭제. 아카이브 캐시 미영향. 사용처: `SaveMessage`, `UpdateTaskText`, `AppendOriginalText` 등 활성 메시지 변경
-- `InvalidateCache(email)` — 활성 + 아카이브 캐시 모두 삭제. 사용처: `MarkMessageDone` (lifecycle 변경, is_archived flip), `MergeTasksWithTitle` (category='merged' 설정), 부모 완료 여부가 바뀔 수 있는 `UpdateSubtaskStatus`
+- `InvalidateCacheActive(email)` — 활성 메시지 캐시만 삭제. 사용처: `SaveMessage`(새 행은 항상 활성이므로 아카이브 캐시가 유효함)
+- `InvalidateCache(email)` — 활성 + 아카이브 캐시 모두 삭제. 사용처: 기존 행을 바꾸는 모든 쓰기. `RunMessageTx`가 commit 뒤에 호출하고, 단일 문장 쓰기는 `invalidateAfterWrite`가 호출합니다.
+- `invalidateAllCaches()` — 전체 사용자 캐시 삭제. 여러 사용자의 행을 한 번에 바꾸는 쓰기용
 
 `UpdateTaskFullAppend`는 `(email, room, id)` 소유권을 확인한 뒤 제목을 갱신하고 원문을 덧붙입니다. 제목이 실제로 바뀔 때만 기존 번역을 같은 트랜잭션에서 삭제하며, 같은 제목의 append는 번역을 유지합니다. 전달된 트랜잭션은 호출자가 관리합니다.
 
-**English:** The distinction exists because `is_archived` is a virtual column derived from `done`, `is_deleted`, and `category`. Any write that changes those values must flush both caches. Writes that only update task text can invalidate only the active cache. Subtask updates invalidate both caches because the final subtask may complete its parent and change lifecycle.
+**English:** The distinction exists because `is_archived` is a virtual column derived from `done`, `is_deleted`, and `category`. Any write that changes those values must flush both caches. Every write to an existing row therefore invalidates both; only inserting a new row, which is always active, keeps the archive cache.
 
-**한국어:** 활성·아카이브 캐시 refresh는 조회 전 사용자별 generation을 저장하고, 그 사이 무효화가 없었을 때만 결과를 게시합니다. package-level `runTaskTx`가 자체 소유한 commit이 성공한 뒤 캐시를 무효화합니다. 호출자가 외부 `*sql.Tx`를 전달하면 commit 뒤 무효화도 호출자 책임입니다. 두 캐시는 generation을 공유합니다. `store/db.go`의 별도 boot cache refresh goroutine은 아직 join되지 않으며 Open 항목입니다.
+**한국어:** 활성·아카이브 캐시 refresh는 조회 전 세대 값(사용자별 `cacheGen` + 전역 `cacheEpoch`)을 저장하고, 그 사이 무효화가 없었을 때만 결과를 게시합니다. 두 캐시는 세대를 공유합니다. 무효화는 commit 뒤에만 실행되므로 롤백된 쓰기는 캐시를 비우지 않습니다. commit 결과가 불확실한 오류(연결 끊김 등)에서는 무효화하지 않는 한계가 있습니다. 부팅 시 캐시 refresh는 `lifecycle.Interruptible()`이 소유해 종료 시 취소·대기됩니다.
 
-**English:** Active and archive refreshes snapshot a per-user generation before querying and publish only if no invalidation advanced it meanwhile. The package-level `runTaskTx` invalidates after its owned commit succeeds; callers that supply an external `*sql.Tx` own invalidation after their commit. Both caches share the generation. The boot-time cache refresh goroutine in `store/db.go` remains unjoined and is tracked separately as Open.
+**English:** Active and archive refreshes snapshot a generation (per-user `cacheGen` plus global `cacheEpoch`) before querying and publish only if no invalidation advanced it meanwhile. Both caches share it. Invalidation runs only after commit, so a rolled-back write leaves the cache alone; a commit whose outcome is unknown (e.g. a dropped connection) does not invalidate. The boot-time refresh is owned by `lifecycle.Interruptible()` and is cancelled and joined at shutdown.
 
 `UpdateTaskFullAppend` verifies `(email, room, id)` ownership before updating the title and appending original text. It deletes prior translations in the same transaction only when the title changes; appends that keep the title preserve the translation. The caller retains ownership of a supplied transaction.
 

@@ -1,6 +1,6 @@
 # 종합 문서 / Comprehensive Documentation
 
-**최종 갱신 / Last Updated:** 2026-11-03
+**최종 갱신 / Last Updated:** 2026-12-26
 **상태 / Status:** SSOT (Single Source of Truth)
 **총 분량 / Total:** 21 챕터 + INDEX
 

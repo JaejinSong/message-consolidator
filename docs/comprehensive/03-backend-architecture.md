@@ -52,7 +52,7 @@ graph LR
     subgraph Support["Support"]
         logger["logger/"]
         types["types/"]
-        internal["internal/\n(ids, safego, whataphttpx, testutil)"]
+        internal["internal/\n(ids, safego, lifecycle, ingestretry, whataphttpx, testutil)"]
     end
 
     main --> config
@@ -381,6 +381,16 @@ DB 기본키를 타입 안전하게 다루기 위한 팬텀 타입 정의입니�
 
 - [`internal/safego/safego.go`](../../internal/safego/safego.go)
 
+#### `internal/lifecycle` — 분리 작업의 소유와 종료
+요청이나 스캔보다 오래 사는 작업은 `go func()` 대신 `Owner.Go`로 시작합니다. `Owner`는 접수 차단, 취소, 완료 대기를 맡고 패닉을 격리합니다. 프로세스 전역 소유자는 `Interruptible()`(종료 시 즉시 취소)과 `Drained()`(종료 시 완료 대기) 두 개입니다. 분류 기준 → [10-locking-and-concurrency.md §5.2](10-locking-and-concurrency.md#52-단계별-why)
+
+- [`internal/lifecycle/lifecycle.go`](../../internal/lifecycle/lifecycle.go), [`internal/lifecycle/jobs.go`](../../internal/lifecycle/jobs.go)
+
+#### `internal/ingestretry` — 저장 실패 메시지의 재시도 이력
+메시지별 처리 이력을 프로세스 메모리에 보관해, 재시도할 때 이미 저장된 항목을 다시 적용하지 않게 합니다. 동작 → [06-scanner-pipeline.md](06-scanner-pipeline.md#저장-실패와-재시도)
+
+- [`internal/ingestretry/ledger.go`](../../internal/ingestretry/ledger.go)
+
 #### `internal/whataphttpx` — WhaTap HTTP 계측 중앙화
 모든 아웃바운드 HTTP 통합이 WhaTap HTTPC step을 보고하도록 RoundTripper를 중앙 관리합니다. 두 가지 팩토리가 있습니다:
 
@@ -567,10 +577,10 @@ flowchart TD
 ## 5. Graceful Shutdown
 
 **한국어:**
-2026-11-03 기준 `runShutdown`은 root context 취소와 HTTP drain 뒤 scanner, boot 작업, 채널 lifecycle, Notion loop를 종료하고, Notion flush와 메모리 flush를 마친 뒤 DB를 닫습니다. 전체 종료는 단일 31초 예산으로 제한합니다. phase 오류나 timeout이 나면 뒤의 flush와 DB close를 실행하지 않고 종료 오류를 전파합니다. `defer trace.Shutdown()`은 main() 반환 시 자동 실행됩니다.
+2026-12-26 기준 `runShutdown`은 root context 취소와 HTTP drain 뒤 scanner, boot 작업, 채널 lifecycle, `internal/lifecycle`이 소유한 분리 작업, Notion loop를 차례로 종료하고, Notion flush와 메모리 flush를 마친 뒤 DB를 닫습니다. 전체 종료는 단일 31초 예산으로 제한합니다. phase 오류나 timeout이 나면 뒤의 flush와 DB close를 실행하지 않고 종료 오류를 전파합니다. `defer trace.Shutdown()`은 main() 반환 시 자동 실행됩니다.
 
 **English:**
-On `SIGINT`/`SIGTERM`, `runShutdown` cancels the root context and drains HTTP, then joins scanner, boot, channel lifecycle, and Notion loop work before flushing Notion and in-memory data and closing the DB. The phases share one 31 s shutdown budget. A phase error or timeout skips later flush and DB close and is returned. `defer trace.Shutdown()` fires automatically on `main()` return.
+On `SIGINT`/`SIGTERM`, `runShutdown` cancels the root context and drains HTTP, then joins scanner, boot, channel lifecycle, `internal/lifecycle` jobs, and Notion loop work before flushing Notion and in-memory data and closing the DB. The phases share one 31 s shutdown budget. A phase error or timeout skips later flush and DB close and is returned. `defer trace.Shutdown()` fires automatically on `main()` return.
 
 **자세한 시퀀스 다이어그램 및 단계별 WHY → [10-locking-and-concurrency.md](10-locking-and-concurrency.md#5-graceful-shutdown)**
 
@@ -639,7 +649,7 @@ case <-ticker.C:
 
 ### 6.9 lint CI
 
-`golangci-lint`는 `.github/workflows/lint.yml`에서 CI로 실행됩니다. 로컬에서는 `make lint` 또는 `golangci-lint run ./...`으로 확인합니다.
+`golangci-lint`는 `.github/workflows/lint.yml`에서 CI로 실행됩니다. 로컬에서는 `make lint` 또는 `golangci-lint run ./...`으로 확인합니다. Handler → Service → Store 방향은 `.golangci.yml`의 `depguard` 규칙이 import 단위로 강제합니다. 예외 두 가지가 남아 있습니다: `channels/gmail_scan.go`의 `services` import와, 빈 슬라이스 타입에만 `db`를 쓰는 `handlers/wa_messages_handler.go`입니다. 빌드와 테스트는 `.github/workflows/test.yml`이 실행합니다.
 
 ---
 

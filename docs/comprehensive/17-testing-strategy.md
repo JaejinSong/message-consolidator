@@ -326,7 +326,9 @@ on:
     branches: [main]
 ```
 
-`golangci-lint v2.12.2`(Go 1.25, `--timeout=5m`)와 `npm run lint`(eslint + stylelint, Node 22) 두 잡이 자동 실행된다.
+`golangci-lint v2.12.2`(Go 1.25, `--timeout=5m`)와 `npm run lint`(eslint + stylelint, Node 22) 두 잡이 자동 실행된다. `go.mod`는 Go 1.26.0이라 lint 잡의 버전과 다르다(Open).
+
+경로: [`.github/workflows/test.yml`](../../.github/workflows/test.yml) — PR과 `main` push에서 `go build`·`go vet`·`go test ./...`(Go 버전은 `go.mod` 기준)와 `tsc --noEmit`·`vitest run`·`vite build` 두 잡을 실행한다. 시크릿은 사용하지 않는다.
 
 ### 테스트 자동화 현황
 
@@ -334,14 +336,13 @@ on:
 |---|---|
 | `golangci-lint` | **예** (lint.yml) |
 | `eslint` + `stylelint` | **예** (lint.yml) |
-| `go test ./...` | 아니오 (수동) |
-| `npm test` (vitest) | 아니오 (수동) |
+| `go build` · `go vet` · `go test ./...` | **예** (test.yml) |
+| `go test -race` · `-tags regression` | 아니오 (수동) |
+| `tsc` · `vitest` · `vite build` | **예** (test.yml) |
 | `make test-ai` (AI 회귀) | 아니오 (수동) |
 | `verify-loading-ui.cjs` | 아니오 (수동) |
 
 WHY 미포함: live API 호출이 필요한 AI 회귀를 위해 DeepSeek API 키를 CI secret으로 관리하는 비용 대비 효과가 현재는 음수다. `make test-ai`는 AI_SOURCES 변경 여부를 스스로 판단해 건너뛰므로 개발자 로컬 실행으로 충분하다.
-
-**Delta**: 단위 테스트(`go test ./...`, `npm test`)는 CI에 추가할 수 있다. API 키 없이 실행 가능하고 실행 시간이 짧다.
 
 ---
 
@@ -367,7 +368,7 @@ WHY 미포함: live API 호출이 필요한 AI 회귀를 위해 DeepSeek API 키
 
 ### Known Deltas (미해결 사항)
 
-1. **CI 테스트 미자동화**: `go test ./...`와 `npm test`가 CI workflow에 없다. lint 단독으로는 논리 오류를 잡지 못한다.
+1. **CI race 검사 부재**: `go test -race`는 CI에 없고 수동으로만 실행한다.
 2. **회귀 케이스 확장**: 현재 20개 케이스. WhatsApp/Telegram 채널용 케이스 부재.
 3. **핸들러 커버리지 갭**: `handlers/` 9개 파일 중 `handlers_gmail.go`, `handlers_whatsapp.go`, `handlers_stats.go` 등의 통합 테스트가 얕다.
 4. **store 테스트 DB 전략**: `store.TestDSN` + `SetMaxOpenConns(1)` 방식은 병렬 테스트 패키지 간 DB 상태 공유를 전제한다. 패키지 간 격리가 필요하면 `ResetForTest`를 각 테스트 함수에서 명시적으로 호출해야 한다.
@@ -381,4 +382,4 @@ WHY 미포함: live API 호출이 필요한 AI 회귀를 위해 DeepSeek API 키
 - **Go 커버리지**: 40.0%
 - **AI 회귀 testdata 위치**: [`tests/regression/testdata/`](../../tests/regression/testdata/) (케이스 20개, live DeepSeek 호출)
 - **단위 테스트 스크립트**: [`unit-test.sh`](../../unit-test.sh) — 3축 병렬 실행 (Go·NPM·UI), 단일 exit code
-- **CI**: lint 전용 ([`.github/workflows/lint.yml`](../../.github/workflows/lint.yml)), 테스트 자동화 미포함
+- **CI**: lint ([`lint.yml`](../../.github/workflows/lint.yml))와 빌드·테스트 ([`test.yml`](../../.github/workflows/test.yml)). AI 회귀는 미포함

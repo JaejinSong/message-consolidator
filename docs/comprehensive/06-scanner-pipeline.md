@@ -335,7 +335,25 @@ DO UPDATE SET last_ts = EXCLUDED.last_ts;
 
 **Flush 타이밍**: `PersistAllScanMetadata`는 각 채널 스캔 완료 직후 호출됩니다. 프로세스 비정상 종료 시 마지막 flush 이전 메시지는 재처리되지만, upsert 시맨틱과 `inFlightMessages` 가드로 실제 중복 저장은 방지됩니다.
 
-**Graceful shutdown (2026-11-03)**: `StartBackgroundScanner`는 admission 종료 뒤 루프 수와 등록된 manual/detached 작업을 join하고 done을 닫습니다. 분리 실행 scan 작업에는 293초 상한이 있으며, scanner와 main이 소유한 boot 작업, 채널 lifecycle, Notion loop도 상위 종료 sequence에서 join됩니다. 전체 종료 phase는 31초 예산을 공유하며 timeout이나 phase 오류가 나면 뒤의 flush와 DB close를 건너뜁니다. 이후 강제 프로세스 종료까지 데이터 무손실을 보장하지 않습니다. Manual scan API에는 callback을 주입하며 성공 시 200, 미설정·실패 시 503을 반환합니다. 기존 `store/db.go` boot cache refresh는 여전히 join되지 않는 별도 Open 항목입니다([REVIEW.md](../../REVIEW.md) R3).
+**Graceful shutdown (2026-12-26)**: `StartBackgroundScanner`는 `internal/lifecycle`의 `Owner`로 루프와 등록된 manual/detached 작업을 소유하고, 모두 끝나면 done을 닫습니다. 분리 실행 scan 작업에는 293초 상한이 있습니다. 전체 종료 phase는 31초 예산을 공유하며 timeout이나 phase 오류가 나면 뒤의 flush와 DB close를 건너뜁니다. 이후 강제 프로세스 종료까지 데이터 무손실을 보장하지 않습니다. Manual scan API에는 callback을 주입하며 성공 시 200, 미설정·실패 시 503을 반환합니다. 종료 순서 → [10-locking-and-concurrency.md](10-locking-and-concurrency.md#5-graceful-shutdown)
+
+### 저장 실패와 재시도
+
+태스크 저장이 실패하면 사용자·방·`source_ts`·상태와 함께 Error 로그를 남기고, 해당 메시지를 처리 완료로 표시하지 않습니다. 가드 드롭, `none`, 의미 중복은 정상 결과이므로 처리 완료로 봅니다.
+
+| 채널 | 실패한 메시지의 재시도 경로 |
+|---|---|
+| WhatsApp | `wa_messages` 행이 미처리로 남아 replay 대상이 됨 (`scan_attempts` 상한 적용) |
+| Slack | 채널 커서와 스레드 답글 커서를 유지 |
+| Gmail | 메일을 미처리로 두고 커서를 유지 |
+| Telegram / LINE | 재시도 수단이 없어 유실을 로그로만 남김 |
+
+`internal/ingestretry`의 `Ledger`가 재시도 중복을 막습니다. 이미 저장된 항목은 건너뛰고, 간격은 61초부터 두 배씩 늘며, 7회 실패하면 Error 로그를 남기고 포기합니다. 스캔 시간이 만료돼 실패한 경우는 횟수에 넣지 않습니다.
+
+**알려진 한계:**
+- 이력이 메모리에만 있어 재시도 도중 재시작하면 update/resolve가 반복 적용될 수 있습니다. 신규 생성은 `source_ts` 유일성으로 막힙니다.
+- `CompletionService`의 신규 추출 fallback은 저장에 실패해도 처리됨을 반환하므로 이 경로의 유실은 남아 있습니다.
+- Slack 완료 감지는 메시지당 한 번만 실행되어 실패해도 다시 시도하지 않습니다.
 
 ---
 

@@ -310,7 +310,7 @@ if f.AssigneeID != nil && *f.AssigneeID == currentUserID {
 g.logInferenceAsync(source, msg.RawContent, raw)
 ```
 
-Fire-and-forget goroutine으로 `logger.LogAIInferenceToFile`과 `store.LogAIInference`를 호출합니다. context를 인자로 받지 않는 이유는 호출자 TX가 종료된 후에도 로그를 비동기로 기록하기 위함입니다 (→ [15-observability.md]).
+`lifecycle.Drained()` 작업으로 `logger.LogAIInferenceToFile`과 `store.LogAIInference`를 호출합니다. context를 인자로 받지 않는 이유는 호출자 TX가 종료된 후에도 로그를 비동기로 기록하기 위함입니다. 종료 중이라 접수가 닫혔으면 같은 고루틴에서 바로 기록합니다 (→ [15-observability.md]).
 
 ---
 

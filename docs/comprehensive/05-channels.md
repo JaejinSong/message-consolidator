@@ -230,6 +230,8 @@ getGmailScanTime(email)
 
 **English:** Unix-timestamp checkpoints survive token re-issuance. Gmail's `after:` filter is second-precision inclusive, so `parseNewEmails` calls `store.IsProcessed` to skip already-processed boundary messages instead of paying for a full API fetch + parse every cycle.
 
+**주기당 처리량과 커서 (2026-12-26):** 목록은 끝까지 읽고, 미처리 메일을 오래된 순으로 주기당 최대 97건(`maxGmailPerScan`) 처리합니다. 남은 메일이나 저장에 실패한 메일이 있으면 커서를 유지합니다. 메일은 태스크 저장이 끝난 뒤에 처리 완료로 표시합니다. 이전의 1000건 상한은 Gmail 목록이 최신순이라 오래된 메일을 영구히 건너뛰어 제거했습니다.
+
 → [06-scanner-pipeline.md](06-scanner-pipeline.md) (스캐너 루프 및 UpdateLastScan 호출 위치)
 
 ### 3.5 노이즈 게이트 / Noise Gate

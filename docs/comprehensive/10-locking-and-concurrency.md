@@ -33,7 +33,8 @@ Shared-state protection uses **either mutex or channel, never both for the same 
 | 스캐너 background loop | `primeLoop.start()` | `<-ctx.Done()` |
 | HTTP 서버 | `srv.ListenAndServe()` | `srv.Shutdown()` |
 | 채널 클라이언트 | `DefaultWAManager.InitWhatsApp()` | `DisconnectAll*()` |
-| 비동기 AI 작업 | `safego.Recover("async-report")` | 완료 후 자연 종료 |
+| 중단 가능한 분리 작업 | `lifecycle.Interruptible().Go(…, "async-report", …)` | 종료 시 취소 후 대기 |
+| 완료시킬 분리 작업 | `lifecycle.Drained().Go(…, "correction-learning-edit", …)` | 7초 완료 대기 후 취소 |
 | 번역/완성 파이프라인 | `safego.Recover("trigger-async-translation")` | 완료 후 자연 종료 |
 
 ### 1.3 mutex vs 채널 선택 기준
@@ -182,11 +183,9 @@ go func() {
 | `scanner/channel_adapter.go` | `scan-{source}-{roomKey}` | 방별 AI 분석 고루틴 |
 | `scanner/scanner.go` | `scan-gmail`, `scan-whatsapp`, `scan-telegram`, `scan-slack` | 채널별 스캔 진입 고루틴 |
 | `scanner/scanner.go` | `trigger-async-translation` | JIT 번역 비동기 워커 |
-| `services/reports_service.go` | `async-report` | 비동기 보고서 생성 |
+| `internal/lifecycle/lifecycle.go` | 작업 이름 (`async-report`, `jit-translation`, `proposal-job`, `ai-log-inference` 등) | `Owner.Go`로 시작한 모든 작업 |
 | `channels/telegram.go` | `tg-run-client`, `tg-hydrate-dialogs`, `tg-store-entities` | Telegram MTProto 고루틴 |
 | `channels/whatsapp.go` | `wa-save-contact`, `wa-save-contact-mention` | WhatsApp 이벤트 핸들러 |
-| `ai/client.go` | `ai-log-inference` | LLM 호출 로그 고루틴 |
-| `handlers/handlers_identity.go` | `proposal-job` | Identity 제안 비동기 잡 |
 
 ### 3.5 safego vs CLAUDE.md ctx 가드의 관계
 
@@ -252,6 +251,7 @@ sequenceDiagram
     participant boot as channel boot workers
     participant srv as http.Server
     participant ch as channel clients
+    participant jobs as lifecycle jobs
     participant notion as Notion loop
     participant st as stores / flushes
     participant db as DB conn
@@ -267,11 +267,13 @@ sequenceDiagram
     main->>scanner: Step 3: scanner done 대기
     main->>boot: Step 4: boot workers join
     main->>ch: Step 5: Shutdown(ctx), callback/init/hydration join
-    main->>notion: Step 6: producer 종료 및 join
-    main->>notion: Step 7: Flush(ctx)
+    main->>jobs: Step 6: Interruptible 작업 join (Step 1에서 취소됨)
+    main->>jobs: Step 7: Drained 접수 종료, 7초 완료 대기 후 취소·join
+    main->>notion: Step 8: producer 종료 및 join
+    main->>notion: Step 9: Flush(ctx)
 
-    main->>st: Step 8: token usage / scan metadata memory flush
-    main->>db: DB close
+    main->>st: Step 10: token usage / scan metadata memory flush
+    main->>db: Step 11: DB close
     note over db: phase 오류/timeout이면 flush와 close를 건너뜀
 
     note over whatap: defer trace.Shutdown() — main() 종료 시 자동 실행
@@ -293,17 +295,26 @@ sequenceDiagram
 
 **WHY:** `StartBackgroundScanner`는 admission을 닫고 등록된 loop, manual scan, detached 작업이 끝난 뒤 완료 채널을 닫습니다. 분리 실행 스캔 작업에는 293초 hard cap이 있으며 main의 31초 총 예산보다 길 수 있습니다. 전체 종료 예산이 먼저 만료되면 join을 끝까지 보장하지 않습니다.
 
-#### Steps 4–7 — boot, channels, Notion producer 및 Notion flush
+#### Steps 4–5, 8–9 — boot, channels, Notion producer 및 Notion flush
 
 boot goroutine을 기다린 다음 WhatsApp·Telegram `Shutdown(ctx)`가 lifecycle callback, init, hydration 작업을 join합니다. 이후 Notion loop 생산자를 종료·join하고 `Flush(ctx)`를 호출합니다. `HandleManualScan`은 scanner lifecycle callback을 통해 admission/count에 참여하며, 수락 성공은 200, 미설정·닫힘·실패는 503입니다.
 
 **WHY:** 종료 전에 callback과 초기화/hydration 생산자를 join해야 flush가 마지막 쓰기를 앞지르지 않습니다. logout generation cleanup도 늦게 끝난 callback이 새 세대 자원을 지우지 않도록 테스트합니다.
 
-#### Step 8 — 메모리 flush (`flushInMemoryData`)
+#### Steps 6–7 — 분리 작업 정리 (`interruptibleDone`, `drainJobs`)
+
+| 소유자 | 대상 | 종료 시 |
+|---|---|---|
+| `Interruptible` | 리포트 생성, JIT 번역, Identity 제안, 부팅 캐시 refresh | 길거나 다시 실행할 수 있으므로 Step 1에서 바로 취소 |
+| `Drained` | 교정 학습, Slack 봇 처리, AI 추론 로그 | 짧고 다시 받을 수 없으므로 7초(`jobDrainGrace`)까지 완료를 기다린 뒤 취소 |
+
+**WHY:** `Drained`의 접수를 이 시점에 닫는 이유는 HTTP 핸들러, scanner, `Interruptible` 작업이 모두 `Drained` 작업을 만들 수 있기 때문입니다.
+
+#### Step 10 — 메모리 flush (`flushInMemoryData`)
 
 토큰 사용량과 스캔 메타데이터를 DB에 반영합니다. root context는 이미 취소됐으므로 flush 함수는 별도 유효 context를 받습니다. 이 phase가 실패하면 DB close는 건너뜁니다.
 
-#### Step 9 — DB close (`closeDB`)
+#### Step 11 — DB close (`closeDB`)
 
 **WHY:** 정상 phase 경로에서는 모든 생산자와 flush 뒤에 닫습니다. 앞 단계 오류나 timeout이 있으면 호출하지 않아 DB를 닫지 않은 채 프로세스 종료가 이어질 수 있습니다.
 
@@ -315,7 +326,7 @@ trace.Init(map[string]string{})
 defer trace.Shutdown()
 ```
 
-`trace.Shutdown()`은 `defer`로 등록됐으므로 `main()` 반환 시 자동 실행됩니다. 이 시점은 Step 5 이후입니다. WhaTap 에이전트 내부 버퍼(미전송 트랜잭션 데이터)를 에이전트에 최종 전송합니다.
+`trace.Shutdown()`은 `defer`로 등록됐으므로 `main()` 반환 시 자동 실행됩니다. 이 시점은 마지막 단계 이후입니다. WhaTap 에이전트 내부 버퍼(미전송 트랜잭션 데이터)를 에이전트에 최종 전송합니다.
 
 ### 5.3 신호 처리
 
@@ -337,15 +348,18 @@ func waitForShutdownSignal() {
 | 단계 | 타임아웃 | 근거 |
 |------|----------|------|
 | Step 1 (cancel) | 즉시 | ctx 취소는 비차단 |
-| Steps 1–9 | **단일 31초 예산** | 단계별 남은 예산을 전달. timeout/error 시 다음 phase를 중단 |
+| Steps 1–11 | **단일 31초 예산** | 단계별 남은 예산을 전달. timeout/error 시 다음 phase를 중단 |
 | detached scan work | 최대 293초 작업 상한 | 상위 shutdown 예산보다 길 수 있어 전체 join을 보장하지 않음 |
+| Drained 작업 | 7초 완료 대기 | 멈춘 작업 하나가 flush 몫의 예산을 쓰지 못하게 함 |
 | flush / DB close | 남은 shutdown 예산 안 | 앞 phase 실패 시 flush와 DB close는 생략 |
 
 전체 종료 예산은 31초이며 별도 강제 종료가 더 빨리 일어날 수 있습니다. phase timeout 뒤에는 후속 flush와 DB close가 실행되지 않으므로 데이터 무손실을 보장하지 않습니다.
 
-### 5.5 알려진 한계 (REVIEW.md R3 Open)
+### 5.5 알려진 한계
 
-`store/db.go`의 boot-time cache refresh는 여전히 종료 시 join되지 않는 별도 Open 항목입니다. shutdown phase timeout/error 시 후속 flush 및 DB close가 생략되고, 프로세스가 강제로 종료되면 무손실은 보장되지 않습니다. detached scanner 작업의 개별 상한(293초)은 전체 31초 종료 예산보다 길 수 있습니다.
+- `deploy.sh`는 `docker rm -f`로 컨테이너를 강제 종료하므로, 이 스크립트로 배포할 때는 위 종료 절차가 실행되지 않습니다(Open).
+- 연락처 저장 고루틴 3곳(`channels/whatsapp_ingest.go` 2곳, `channels/telegram_ingest.go` 1곳)은 소유자가 없어 종료 시 대기하지 않습니다(Open).
+- shutdown phase timeout/error 시 후속 flush 및 DB close가 생략되고, 프로세스가 강제로 종료되면 무손실은 보장되지 않습니다. detached scanner 작업의 개별 상한(293초)은 전체 31초 종료 예산보다 길 수 있습니다.
 
 ---
 
@@ -463,6 +477,7 @@ func (l *primeLoop) tick(ctx context.Context, wg *sync.WaitGroup) {
 |------|------|
 | `services/lock_service.go` | RoomLockService — 방별 인메모리 뮤텍스 관리 |
 | `internal/safego/safego.go` | `Recover(name)` — 고루틴 패닉 격리 |
+| `internal/lifecycle/` | `Owner`, `Interruptible()`, `Drained()` — 분리 작업 소유와 종료 |
 | `main.go` | root ctx, `waitForShutdownSignal`, `runShutdown`, `shutdownSteps` |
 | `store/cache_store.go` | `metadataMu`, `cacheMu`, `singleflight`, `RefreshCache` |
 | `store/scan_store.go` | `snapshotDirtyScanEntries`, `clearDirtyScanFlags`, `FlushAllScanMetadata` |

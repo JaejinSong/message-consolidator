@@ -503,6 +503,8 @@ sudo docker compose up -d --force-recreate backend
 
 **`docker rm -f` 먼저 실행하는 이유:** compose 외부에서 생성된 고아 컨테이너가 `--force-recreate` 단독으로는 정리되지 않는 경우를 처리한다.
 
+**알려진 문제 (Open):** `docker rm -f`는 SIGKILL로 즉시 종료하므로 `stop_grace_period`와 graceful shutdown이 적용되지 않는다. 진행 중인 작업과 메모리에만 있는 데이터가 유실될 수 있다. 앞에 `docker stop -t 60`을 넣으면 해결되며 아직 적용하지 않았다.
+
 **백엔드 시작 대기:** `docker logs | grep -qi 'startup complete'`를 0.5초 간격으로 최대 60초 폴링한다. FE/Caddy 배포와 병렬 실행되므로 대기 시간이 전체 배포 시간에 추가되지 않는다.
 
 **Caddy 무중단 반영:** 설정 변경 시 `caddy reload`를 우선 시도하고 실패하면 `docker compose restart caddy`로 fallback한다. `reload`는 TLS 세션을 유지하면서 설정만 갱신한다.
@@ -534,9 +536,9 @@ gcloud compute ssh chat-analyzer-vps --zone=us-central1-a \
 
 ## 9. CI (GitHub Actions)
 
-**파일 위치:** [`.github/workflows/lint.yml`](../../.github/workflows/lint.yml)
+**파일 위치:** [`.github/workflows/lint.yml`](../../.github/workflows/lint.yml), [`.github/workflows/test.yml`](../../.github/workflows/test.yml)
 
-현재 CI는 `golangci-lint v1.64.8` 단일 워크플로우만 실행됩니다. 테스트 자동화(`go test ./...`, `npm test`, `make test-ai`)는 CI 미포함 — 로컬 `make test-all`로만 실행됩니다. 상세 CI 전략 및 lint 규칙 매핑 → [17-testing-strategy.md §7](17-testing-strategy.md).
+`lint.yml`은 `golangci-lint`와 eslint·stylelint를, `test.yml`은 Go와 프런트엔드의 빌드·테스트를 실행합니다. AI 회귀(`make test-ai`)는 CI 미포함입니다. 상세 → [17-testing-strategy.md §7](17-testing-strategy.md).
 
 ---
 

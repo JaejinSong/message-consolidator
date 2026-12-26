@@ -100,7 +100,7 @@ DOM·네트워크 의존 없음. 테스트 커버리지 확보된 순수 함수 
 | `generateHeatmapData` | 과거 N일 히트맵 셀 생성 (level 0-4) |
 | `normalizeReportData` | 백엔드 raw JSON → `IReportData` 안전 변환 |
 | `getDeadlineBadge` | 마감일 기준 urgency 배지 HTML 반환 |
-| `parseMarkdown` | marked.js 래퍼 (releases notes, report) |
+| `parseMarkdown` | marked.js 래퍼 (releases notes, report). `utils/safe-markdown.ts`로 raw HTML·이미지·위험 링크를 차단 |
 | `getDisplayTask` | 언어별 번역 우선 순위 (`task_ko` → `task_en` → `task`) |
 
 #### `src/archive.ts` — 보관함 Use Case
@@ -170,7 +170,7 @@ export const EVENTS = {
 
 ## 3. app.ts (코디네이터)
 
-[`src/app.ts`](../../src/app.ts)는 애플리케이션의 단일 조율자(Orchestrator)입니다. 비즈니스 로직을 직접 포함하지 않고 각 레이어를 연결하는 글루 코드 역할만 합니다.
+[`src/app.ts`](../../src/app.ts)는 애플리케이션의 단일 조율자(Orchestrator)입니다. 비즈니스 로직을 직접 포함하지 않고 각 레이어를 연결하는 글루 코드 역할만 합니다. 메시지 동기화, 상태 확인, 태스크·연결 동작은 `services/`에, 내비게이션·병합·WhatsApp QR·약속 탭은 `renderers/`에 있습니다.
 
 ### 3.1 부팅 시퀀스
 
@@ -419,7 +419,7 @@ state.reports[date] hit? → 즉시 반환 (Memory)
 
 ## 6. Renderer (renderer.ts)
 
-[`src/renderer.ts`](../../src/renderer.ts)는 애그리게이터 패턴으로 구현된 메인 DOM 컨트롤러입니다. 도메인별 세부 렌더러(`renderers/*`)에서 함수를 re-export하여 app.ts가 단일 import 지점을 갖도록 합니다.
+[`src/renderer.ts`](../../src/renderer.ts)는 애그리게이터 패턴으로 구현된 메인 DOM 컨트롤러입니다. 도메인별 세부 렌더러(`renderers/*`)의 공통 함수를 re-export합니다.
 
 ### 6.1 Re-export 구조
 
@@ -431,7 +431,7 @@ export { showToast, setTheme, ... } from './renderers/ui-effects';
 export { renderProposals } from './renderers/settings-renderer';
 ```
 
-이 구조로 app.ts는 `import { ... } from './renderer'` 단일 import만 필요합니다.
+탭이나 모달 하나만 담당하는 렌더러는 app.ts가 직접 import합니다.
 
 ### 6.2 renderMessages — 핵심 렌더링 함수
 
@@ -714,7 +714,11 @@ renderMessages(filtered, { skipClientSearch: true });
 app.ts 참조 모듈:
   state.ts · api.ts · renderer.ts · archive.ts · modals.ts
   insights.ts · events.ts · utils.ts · constants.ts
-  services/authService.ts
+  services/messageSync.ts · services/statusService.ts
+  services/taskActions.ts · services/connectionActions.ts
+  renderers/navigation.ts · renderers/merge-tasks.ts
+  renderers/whatsapp-qr-flow.ts · renderers/commitments-renderer.ts
+  renderers/learning-renderer.ts · renderers/task-add-renderer.ts
   renderers/connections-renderer.ts
   renderers/admin-renderer.ts
   renderers/i18n-renderer.ts

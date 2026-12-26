@@ -97,7 +97,7 @@ POST /api/identity/proposals/generate
                                         → 202 Accepted, poll /job-status
 ```
 
-The job runs in a background goroutine. `proposalJobs` (in-memory map guarded by `proposalJobsMu`) tracks per-tenant job state (`running | done | error | idle`). Duplicate triggers for the same tenant are rejected with HTTP 409.
+The job runs on `lifecycle.Interruptible()`: shutdown cancels it, and a panic ends in `error` instead of leaving it `running`. While the server is shutting down, a new trigger gets HTTP 503. `proposalJobs` (in-memory map guarded by `proposalJobsMu`) tracks per-tenant job state (`running | done | error | idle`). Duplicate triggers for the same tenant are rejected with HTTP 409.
 
 ### 3.5 commit ceaf099 — GetLatestThreadAssignee
 
