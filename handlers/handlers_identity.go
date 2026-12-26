@@ -3,7 +3,7 @@ package handlers
 import (
 	"context"
 	"message-consolidator/auth"
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/logger"
 	"message-consolidator/store"
 	"net/http"
@@ -45,18 +45,25 @@ func (a *API) HandleGenerateProposals(w http.ResponseWriter, r *http.Request) {
 	proposalJobs[email] = &proposalJob{Status: "running"}
 	proposalJobsMu.Unlock()
 
-	// Why: WithoutCancel preserves the request's WhaTap trace context (carried as a
-	// value) while detaching cancellation so the job outlives the request that started it.
-	jobCtx := context.WithoutCancel(r.Context())
-	go func() {
-		defer safego.Recover("proposal-job")
-		result := a.runProposalJob(jobCtx, email)
-		proposalJobsMu.Lock()
-		proposalJobs[email] = result
-		proposalJobsMu.Unlock()
-	}()
+	accepted := lifecycle.Interruptible().Go(r.Context(), "proposal-job", 0, func(ctx context.Context) {
+		// Why: a panic skips the assignment below, and a job left "running" answers 409 until restart.
+		result := &proposalJob{Status: "error", ErrMsg: "analysis stopped unexpectedly"}
+		defer func() { setProposalJob(email, result) }()
+		result = a.runProposalJob(ctx, email)
+	})
+	if !accepted {
+		setProposalJob(email, &proposalJob{Status: "error", ErrMsg: "server is shutting down"})
+		respondError(w, http.StatusServiceUnavailable, "Server is shutting down")
+		return
+	}
 
 	respondJSON(w, http.StatusAccepted, map[string]string{"status": "running"})
+}
+
+func setProposalJob(email string, job *proposalJob) {
+	proposalJobsMu.Lock()
+	defer proposalJobsMu.Unlock()
+	proposalJobs[email] = job
 }
 
 func (a *API) runProposalJob(ctx context.Context, email string) *proposalJob {

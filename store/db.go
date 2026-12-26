@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"message-consolidator/config"
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/logger"
 	"strings"
 	"time"
@@ -132,16 +132,19 @@ func EnsureSchemaAndSeeds(ctx context.Context, dbConn *sql.DB) error {
 
 	// Why: Cache refresh runs in background so startup_complete fires immediately.
 	// First per-user request falls back to EnsureCacheInitialized (singleflight-deduped lazy load).
-	go func() {
-		defer safego.Recover("cache-refresh-on-boot")
-		traceCtx, _ := trace.Start(ctx, "/Background-Cache-RefreshOnBoot")
-		err := RefreshAllCaches(traceCtx)
+	startBootCacheRefresh(ctx, RefreshAllCaches)
+	return nil
+}
+
+func startBootCacheRefresh(ctx context.Context, refresh func(context.Context) error) {
+	lifecycle.Interruptible().Go(ctx, "cache-refresh-on-boot", 0, func(jobCtx context.Context) {
+		traceCtx, _ := trace.Start(jobCtx, "/Background-Cache-RefreshOnBoot")
+		err := refresh(traceCtx)
 		_ = trace.End(traceCtx, err)
 		if err != nil {
 			logger.Errorf("[CACHE] background refresh failed: %v", err)
 		}
-	}()
-	return nil
+	})
 }
 
 func runFullDDL(ctx context.Context, dbConn *sql.DB) error {

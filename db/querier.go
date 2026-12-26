@@ -83,6 +83,7 @@ type Querier interface {
 	DeleteSlackUserToken(ctx context.Context, userEmail string) error
 	DeleteTaskTranslations(ctx context.Context, messageID sql.NullInt64) error
 	DeleteTelegramSession(ctx context.Context, email string) error
+	FailProcessingReports(ctx context.Context) (int64, error)
 	FindMasterContactByDisplayName(ctx context.Context, arg FindMasterContactByDisplayNameParams) ([]FindMasterContactByDisplayNameRow, error)
 	FlattenContactChildren(ctx context.Context, arg FlattenContactChildrenParams) error
 	GetAbandonedTasks(ctx context.Context, arg GetAbandonedTasksParams) (int64, error)
@@ -130,6 +131,7 @@ type Querier interface {
 	GetPendingMe(ctx context.Context, arg GetPendingMeParams) (int64, error)
 	GetPendingOthers(ctx context.Context, arg GetPendingOthersParams) (int64, error)
 	GetRecentIncompleteGmail(ctx context.Context, userEmail string) ([]VMessage, error)
+	// Why: a failed row must not hide the report regenerated for the same dates.
 	GetReportByDate(ctx context.Context, arg GetReportByDateParams) (GetReportByDateRow, error)
 	GetReportByID(ctx context.Context, arg GetReportByIDParams) (GetReportByIDRow, error)
 	GetReportList(ctx context.Context, userEmail string) ([]GetReportListRow, error)

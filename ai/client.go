@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"message-consolidator/ai/core"
 	"message-consolidator/db"
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/logger"
 	"message-consolidator/store"
 	"message-consolidator/types"
@@ -274,11 +274,14 @@ func (g *AIClient) loadLearnedShots(ctx context.Context, email, source string) [
 }
 
 func (g *AIClient) logInferenceAsync(source, input, output string) {
-	go func() {
-		defer safego.Recover("ai-log-inference")
+	record := func() {
 		logger.LogAIInferenceToFile(source, input, output)
 		_ = store.LogAIInference(0, source)
-	}()
+	}
+	// Why: a drained job may still call the AI after admission closed; its caller is joined, so logging inline is safe.
+	if !lifecycle.Drained().Go(context.Background(), "ai-log-inference", 0, func(context.Context) { record() }) {
+		record()
+	}
 }
 
 func (g *AIClient) marshalTasksForAI(tasks []store.ConsolidatedMessage) string {

@@ -4,87 +4,33 @@ import (
 	"context"
 	"sync"
 
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 )
-
-type scannerLifecycle struct {
-	mu     sync.Mutex
-	root   context.Context
-	closed bool
-	active int
-	done   chan struct{}
-}
 
 type lifecycleContextKey struct{}
 
 var scannerLifecycleState struct {
 	sync.RWMutex
-	current *scannerLifecycle
+	current *lifecycle.Owner
 }
 
-func newScannerLifecycle(root context.Context) *scannerLifecycle {
-	l := &scannerLifecycle{root: root, done: make(chan struct{})}
-	context.AfterFunc(root, l.close)
-	return l
-}
-
-func (l *scannerLifecycle) close() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.closed {
-		l.closed = true
-		if l.active == 0 {
-			close(l.done)
-		}
-	}
-}
-
-func (l *scannerLifecycle) finish() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.active--
-	if l.closed && l.active == 0 {
-		close(l.done)
-	}
-}
-
-func (l *scannerLifecycle) start(ctx context.Context, fn func(context.Context)) bool {
-	l.mu.Lock()
-	if l.closed || l.root.Err() != nil {
-		if !l.closed {
-			l.closed = true
-			if l.active == 0 {
-				close(l.done)
-			}
-		}
-		l.mu.Unlock()
-		return false
-	}
-	l.active++
-	l.mu.Unlock()
-	jobCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), slackCompletionDispatchTimeout)
-	stop := context.AfterFunc(l.root, cancel) //nolint:contextcheck // Preserve scan values while process shutdown owns cancellation.
-	go func() {
-		defer l.finish()
-		defer cancel()
-		defer stop()
-		defer safego.Recover("scanner-detached")
-		fn(context.WithValue(jobCtx, lifecycleContextKey{}, l))
-	}()
-	return true
+func startOwned(ctx context.Context, owner *lifecycle.Owner, fn func(context.Context)) bool {
+	return owner.Go(ctx, "scanner-detached", slackCompletionDispatchTimeout, func(jobCtx context.Context) {
+		fn(context.WithValue(jobCtx, lifecycleContextKey{}, owner))
+	})
 }
 
 func startDetached(ctx context.Context, fn func(context.Context)) bool {
-	l, _ := ctx.Value(lifecycleContextKey{}).(*scannerLifecycle)
-	if l == nil {
+	owner, _ := ctx.Value(lifecycleContextKey{}).(*lifecycle.Owner)
+	if owner == nil {
 		scannerLifecycleState.RLock()
-		l = scannerLifecycleState.current
+		owner = scannerLifecycleState.current
 		scannerLifecycleState.RUnlock()
 	}
-	if l == nil {
+	if owner == nil {
 		return false
 	}
-	return l.start(ctx, fn)
+	return startOwned(ctx, owner, fn)
 }
 
 func StartManualScan(ctx context.Context, email, lang string) bool {

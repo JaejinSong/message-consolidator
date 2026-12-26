@@ -2,9 +2,10 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"message-consolidator/ai"
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/logger"
 	"message-consolidator/store"
 	"time"
@@ -31,6 +32,10 @@ const DefaultReportCutoffSize = 65000
 // can't keep the request/parent context alive indefinitely. WithTimeout derives from
 // the caller's deadline, so a tighter parent deadline still wins.
 const defaultOnDemandTranslationTimeout = 30 * time.Second
+
+const reportPersistTimeout = 5 * time.Second
+
+var errShuttingDown = errors.New("server is shutting down")
 
 // Log is a type alias for ConsolidatedMessage to satisfy technical requirements while maintaining consistency.
 type Log = store.ConsolidatedMessage
@@ -119,19 +124,21 @@ func (s *ReportsService) GenerateReport(ctx context.Context, email, start, end, 
 
 	// 4. Background Job
 	if s.isTest {
-		s.processAsyncReport(email, start, end, lang, report.ID, activity, stalled, backlog) //nolint:contextcheck // Identity resolution chain (Wave 2 I).
+		s.processAsyncReport(ctx, email, start, end, lang, report.ID, activity, stalled, backlog)
 		// 💡 Sync update for test: Re-fetch report to ensure all fields (Status, Summary, Translations) are refreshed
 		refreshed, err := store.GetReportByID(ctx, report.ID, email)
 		if err == nil {
 			*report = *refreshed
 		}
-	} else {
-		go func() { //nolint:contextcheck // Identity resolution chain (Wave 2 I).
-			defer safego.Recover("async-report")
-			s.processAsyncReport(email, start, end, lang, report.ID, activity, stalled, backlog)
-		}()
+		return report, nil
 	}
-
+	accepted := lifecycle.Interruptible().Go(context.Background(), "async-report", 0, func(jobCtx context.Context) { //nolint:contextcheck // trace.Start needs a context without the request's trace.
+		s.processAsyncReport(jobCtx, email, start, end, lang, report.ID, activity, stalled, backlog)
+	})
+	if !accepted {
+		s.markFailed(ctx, email, report.ID)
+		return nil, fmt.Errorf("start report %d: %w", report.ID, errShuttingDown)
+	}
 	return report, nil
 }
 
@@ -202,14 +209,21 @@ func (s *ReportsService) fetchAndFilterMessages(ctx context.Context, email, star
 	return activity, stalled, backlog, nil
 }
 
-func (s *ReportsService) processAsyncReport(email, start, end, lang string, id store.ReportID, activity, stalled, backlog []Log) {
+func (s *ReportsService) processAsyncReport(ctx context.Context, email, start, end, lang string, id store.ReportID, activity, stalled, backlog []Log) {
 	// Why: trace.Start (not StartWithContext) creates a NEW trace context on a fresh
 	// background ctx — StartWithContext silently skips when no parent trace ctx exists.
 	// Name MUST start with `/` so urlutil.NewURL parses it as Path; without the slash
 	// it becomes Host and the WhaTap Transaction column renders blank.
-	ctx, _ := trace.Start(context.Background(), "/Reports-Generate")
+	ctx, _ = trace.Start(ctx, "/Reports-Generate")
 	var err error
 	defer func() { _ = trace.End(ctx, err) }()
+	completed := false
+	// Why: a row left processing blocks its date range, so error, cancellation and panic must all fail it.
+	defer func() {
+		if !completed {
+			s.markFailed(ctx, email, id)
+		}
+	}()
 
 	taskLogs, isTruncated := s.PrepareLogsForAI(email, activity, stalled)
 	if isTruncated {
@@ -219,16 +233,18 @@ func (s *ReportsService) processAsyncReport(email, start, end, lang string, id s
 	taskLogs = s.withDecidedBLUF(ctx, email, start+" ~ "+end, id, activity, backlog, taskLogs)
 	summary, err := s.summarizer.Generate(ctx, email, taskLogs, start+" ~ "+end, id)
 	if err != nil {
-		s.markFailed(ctx, email, id)
 		return
 	}
 	vizJSON := s.getVisualizationJSON(ctx, email, activity)
-	if err := store.SaveReportTranslation(ctx, id, "en", summary); err != nil {
-		logger.Warnf("[REPORTS] SaveReportTranslation failed for report %d: %v", id, err)
+	// Why: cancellation degrades the graph silently, so do not store it as a finished report.
+	if err = ctx.Err(); err != nil {
+		return
 	}
-	if err := store.UpdateReportStatus(ctx, store.ReportStatusCompleted, vizJSON, isTruncated, id, email); err != nil {
-		logger.Warnf("[REPORTS] UpdateReportStatus(completed) failed for report %d: %v", id, err)
+	if err = saveCompletedReport(ctx, email, id, summary, vizJSON, isTruncated); err != nil {
+		logger.Errorf("[REPORTS] saving report %d failed: %v", id, err)
+		return
 	}
+	completed = true
 	if lang != "" && lang != "en" {
 		if _, err := s.ProcessOnDemandTranslation(ctx, email, id, lang); err != nil {
 			logger.Warnf("[REPORTS] ProcessOnDemandTranslation(%s) failed for report %d: %v", lang, id, err)
@@ -264,7 +280,22 @@ func (s *ReportsService) withDecidedBLUF(ctx context.Context, email, window stri
 	return "# DECIDED BLUF: " + res.Line + "\n" + payload
 }
 
+// Why: the summary is already paid for, so shutdown must not cancel the two writes that keep it.
+func saveCompletedReport(ctx context.Context, email string, id store.ReportID, summary, vizJSON string, isTruncated bool) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportPersistTimeout)
+	defer cancel()
+	if err := store.SaveReportTranslation(ctx, id, "en", summary); err != nil {
+		return fmt.Errorf("save summary: %w", err)
+	}
+	if err := store.UpdateReportStatus(ctx, store.ReportStatusCompleted, vizJSON, isTruncated, id, email); err != nil {
+		return fmt.Errorf("mark completed: %w", err)
+	}
+	return nil
+}
+
 func (s *ReportsService) markFailed(ctx context.Context, email string, id store.ReportID) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportPersistTimeout)
+	defer cancel()
 	if err := store.UpdateReportStatus(ctx, store.ReportStatusFailed, "{}", false, id, email); err != nil {
 		logger.Warnf("[REPORTS] UpdateReportStatus(failed) failed for report %d: %v", id, err)
 	}

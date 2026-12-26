@@ -31,7 +31,7 @@ func (r *callRecorder) indexOf(name string) int {
 }
 
 func newRecordedSteps(r *callRecorder, drainErr error, backgroundDone <-chan struct{}) shutdownSteps {
-	return shutdownSteps{drainHTTP: func(context.Context) error { r.add("drain"); return drainErr }, cancelBackground: func() { r.add("cancel") }, backgroundDone: backgroundDone, disconnectClients: func(context.Context) error { r.add("disconnect"); return nil }, bootDone: closedChan(), notionDone: closedChan(), notionFlush: func(context.Context) error { r.add("notionFlush"); return nil }, flush: func(context.Context) error { r.add("flush"); return nil }, closeDB: func() error { r.add("closeDB"); return nil }}
+	return shutdownSteps{drainHTTP: func(context.Context) error { r.add("drain"); return drainErr }, cancelBackground: func() { r.add("cancel") }, backgroundDone: backgroundDone, disconnectClients: func(context.Context) error { r.add("disconnect"); return nil }, bootDone: closedChan(), notionDone: closedChan(), notionFlush: func(context.Context) error { r.add("notionFlush"); return nil }, interruptibleDone: closedChan(), drainJobs: func(context.Context) error { r.add("drainJobs"); return nil }, flush: func(context.Context) error { r.add("flush"); return nil }, closeDB: func() error { r.add("closeDB"); return nil }}
 }
 
 func closedChan() <-chan struct{} {
@@ -45,7 +45,7 @@ func TestRunShutdown_RunsStepsInDocumentedOrder(t *testing.T) {
 	if err := runShutdown(newRecordedSteps(r, nil, closedChan()), time.Second); err != nil {
 		t.Fatal(err)
 	}
-	for i, name := range []string{"cancel", "drain", "disconnect", "notionFlush", "flush", "closeDB"} {
+	for i, name := range []string{"cancel", "drain", "disconnect", "drainJobs", "notionFlush", "flush", "closeDB"} {
 		if r.indexOf(name) != i {
 			t.Fatalf("unexpected order: %v", r.snapshot())
 		}

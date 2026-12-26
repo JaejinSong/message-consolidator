@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"io"
 	"message-consolidator/auth"
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/logger"
 	"message-consolidator/services"
 	"message-consolidator/store"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
@@ -60,7 +61,7 @@ func (a *API) HandleSlackEvent(w http.ResponseWriter, r *http.Request) {
 	if event.Type != slackevents.CallbackEvent {
 		return
 	}
-	go a.dispatchSlackEvent(event) //nolint:contextcheck // Slack 3s ACK rule: request ctx dies after w.WriteHeader. Background goroutine starts fresh trace context.
+	startSlackDispatch("slackbot-event", func(ctx context.Context) { a.dispatchSlackEvent(ctx, event) }) //nolint:contextcheck // Slack 3s ACK rule: request ctx dies after w.WriteHeader. The owned job starts a fresh trace context.
 }
 
 // slackRetryHeader reports whether the inbound request is a Slack-side retry that should
@@ -100,7 +101,7 @@ func (a *API) HandleSlackInteractive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-	go a.dispatchSlackInteraction(cb) //nolint:contextcheck // see HandleSlackEvent: background goroutine owns its own trace ctx.
+	startSlackDispatch("slackbot-interaction", func(ctx context.Context) { a.dispatchSlackInteraction(ctx, cb) }) //nolint:contextcheck // see HandleSlackEvent: the owned job has its own trace ctx.
 }
 
 // HandleSlackCommand receives slash commands (`/tasks`).
@@ -126,7 +127,15 @@ func (a *API) HandleSlackCommand(w http.ResponseWriter, r *http.Request) {
 	// chat.postMessage in the background goroutine instead, which lets us send the
 	// full Block Kit list rather than a plain ack string.
 	w.WriteHeader(http.StatusOK)
-	go a.dispatchSlackCommand(slackUserID, channelID, form.Get("text")) //nolint:contextcheck // see HandleSlackEvent: background goroutine owns its own trace ctx.
+	text := form.Get("text")
+	startSlackDispatch("slackbot-command", func(ctx context.Context) { a.dispatchSlackCommand(ctx, slackUserID, channelID, text) }) //nolint:contextcheck // see HandleSlackEvent: the owned job has its own trace ctx.
+}
+
+const slackDispatchTimeout = 59 * time.Second
+
+// Why: Slack already got its 200 and will not resend, so shutdown drains these instead of cancelling them.
+func startSlackDispatch(name string, fn func(context.Context)) {
+	lifecycle.Drained().Go(context.Background(), name, slackDispatchTimeout, fn)
 }
 
 func (a *API) readAndVerifySlack(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
@@ -149,9 +158,8 @@ func (a *API) readAndVerifySlack(w http.ResponseWriter, r *http.Request) ([]byte
 	return body, true
 }
 
-func (a *API) dispatchSlackEvent(event slackevents.EventsAPIEvent) {
-	defer safego.Recover("slackbot-event")
-	ctx, _ := trace.Start(context.Background(), "/Slack-Event")
+func (a *API) dispatchSlackEvent(ctx context.Context, event slackevents.EventsAPIEvent) {
+	ctx, _ = trace.Start(ctx, "/Slack-Event")
 	var err error
 	defer func() { _ = trace.End(ctx, err) }()
 
@@ -174,9 +182,8 @@ func (a *API) dispatchSlackEvent(event slackevents.EventsAPIEvent) {
 	}
 }
 
-func (a *API) dispatchSlackInteraction(cb slack.InteractionCallback) {
-	defer safego.Recover("slackbot-interaction")
-	ctx, _ := trace.Start(context.Background(), "/Slack-Interaction")
+func (a *API) dispatchSlackInteraction(ctx context.Context, cb slack.InteractionCallback) {
+	ctx, _ = trace.Start(ctx, "/Slack-Interaction")
 	var err error
 	defer func() { _ = trace.End(ctx, err) }()
 
@@ -215,9 +222,8 @@ func (a *API) dispatchSlackInteraction(cb slack.InteractionCallback) {
 	}
 }
 
-func (a *API) dispatchSlackCommand(slackUserID, channel, text string) {
-	defer safego.Recover("slackbot-command")
-	ctx, _ := trace.Start(context.Background(), "/Slack-Command")
+func (a *API) dispatchSlackCommand(ctx context.Context, slackUserID, channel, text string) {
+	ctx, _ = trace.Start(ctx, "/Slack-Command")
 	var err error
 	defer func() { _ = trace.End(ctx, err) }()
 

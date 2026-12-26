@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"message-consolidator/internal/safego"
+	"message-consolidator/internal/lifecycle"
 	"message-consolidator/logger"
 	"message-consolidator/store"
 	"strings"
@@ -63,12 +63,10 @@ func (s *TasksService) triggerJITTranslation(email, lang string, ids []store.Mes
 		return
 	}
 	// Why: Asynchronously triggers JIT translation to avoid blocking the main data request.
-	go func() {
-		defer safego.Recover("jit-translation")
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
+	// The next list load retries anything shutdown cancels.
+	lifecycle.Interruptible().Go(context.Background(), "jit-translation", 60*time.Second, func(ctx context.Context) {
 		_, _ = s.ProcessBatchTranslation(ctx, email, ids, lang)
-	}()
+	})
 }
 
 func (s *TasksService) ProcessBatchTranslation(ctx context.Context, email string, taskIDs []store.MessageID, lang string) ([]BatchTranslateResult, error) {
