@@ -77,6 +77,24 @@ describe('calloutExtension', () => {
         expect(html).toContain('Some regular content here.');
     });
 
+    it.each(['Revenue > 10% this week', 'a -> b\nc => d', 'a > [!NOTE] b'])('keeps %j in one paragraph', input => {
+        const html = marked.parse(input) as string;
+        expect(html).not.toContain('<blockquote>');
+        expect(html).not.toContain('c-guide__callout');
+        expect(html.match(/<p>/g)).toHaveLength(1);
+    });
+
+    it('still interrupts a paragraph with a callout on the next line', () => {
+        const html = marked.parse('Intro > text\n> [!TIP]\n> Body') as string;
+        expect(html).toContain('<p>Intro &gt; text');
+        expect(html).toContain('c-guide__callout--tip');
+    });
+
+    it('still interrupts a paragraph with a plain blockquote on the next line', () => {
+        const html = marked.parse('Intro\n> quoted') as string;
+        expect(html).toContain('<blockquote>');
+    });
+
     it('renders body as markdown (inline formatting preserved)', () => {
         const input = '> [!NOTE]\n> **bold text** and _italic_.';
         const html = marked.parse(input) as string;

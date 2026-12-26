@@ -19,10 +19,7 @@ const calloutTokenizer: TokenizerAndRendererExtension = {
     name: 'callout',
     level: 'block',
 
-    start(src: string): number | void {
-        const idx = src.indexOf('>');
-        return idx >= 0 ? idx : undefined;
-    },
+    // Why: no start() hook; marked already ends a paragraph at a line-leading '>', and a hook would also cut at inline '>'.
 
     tokenizer(src: string) {
         const blockMatch = BLOCK_START.exec(src);
