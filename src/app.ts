@@ -1,22 +1,10 @@
 import '../static/style.css';
-import * as cmtLogic from './logic/commitments';
-import { state, updateLang, updateTheme, updateStats, updateMessages, setTaskSelection, clearTaskSelection, deleteTaskFromState, updateTaskStatusInState, updateSubtaskStateInState, applyTaskCompletion, getTaskById, upsertItem } from './state';
+import { state, updateLang, updateTheme, updateMessages } from './state';
 import { renderUILanguage } from './renderers/i18n-renderer';
-import { I18N_DATA } from './locales';
-import { api } from './api';
 import {
     renderMessages,
     updateUserProfile,
-    updateWhatsAppStatus,
-    updateGmailStatus,
-    updateTelegramStatus,
-    updateLINEStatus,
     initMessageGridEvents,
-    showToast,
-    updateWhatsAppQR,
-    showWaModal,
-    updateQRTimer,
-    updateSlackStatus,
     setTheme,
     bindGetQRBtn,
     bindWhatsAppStatus,
@@ -24,425 +12,38 @@ import {
     bindTelegramStatus,
     bindGlobalClicks,
     bindThemeToggle,
-    removeTaskNode,
-    getVisibleUntranslatedIds,
-    updateMessageCard
 } from './renderer';
 import { bindTelegramModal } from './renderers/telegram-modal-renderer';
-import { setupConnectionsTab, renderConnections, rerenderConnections, handleSlackAuthRedirect, ConnectionsState } from './renderers/connections-renderer';
+import { setupConnectionsTab, rerenderConnections, handleSlackAuthRedirect } from './renderers/connections-renderer';
 import { renderAdminPanel } from './renderers/admin-renderer';
 import { initTaskAddPanel } from './renderers/task-add-renderer';
 import { initLearningTab } from './renderers/learning-renderer';
-import { I18nDictionary, ServiceHandlers, UserProfile, CategorizedMessages, MessageEditPatch } from './types';
+import { initCommitmentsToggle, loadCommitmentsTab, reloadCommitmentsIfActive } from './renderers/commitments-renderer';
+import { initNavigation, openConnectionsSettings } from './renderers/navigation';
+import { initMergeControls } from './renderers/merge-tasks';
+import { linkWithQR, stopQRAutoRefresh } from './renderers/whatsapp-qr-flow';
+import { fetchMessages, invalidatePendingFetches } from './services/messageSync';
+import { checkAllStatus } from './services/statusService';
+import { taskHandlers } from './services/taskActions';
+import { createConnectionHandlers } from './services/connectionActions';
+import { ServiceHandlers, UserProfile } from './types';
 import { archive } from './archive';
 import { modals } from './modals';
 import { insights } from './insights';
 import { guide } from './guide';
 import { events, EVENTS } from './events';
-import { safeAsync, hasSessionHint, setupTabs, tabIdFromHash, escapeHTML, getErrorMessage, isStatusConnected } from './utils';
-import { parseTranslatedText } from './logic';
+import { safeAsync, hasSessionHint, setupTabs, tabIdFromHash } from './utils';
 import { POLLING_INTERVALS } from './constants';
-import { authService } from './services/authService';
+import { api } from './api';
 
-let messageRequestSeq = 0;
 let isFetchingUserProfile = false;
-const pendingTaskUpdates = new Set<number>();
-let mutationGeneration = 0;
 const activeTimers: ReturnType<typeof setTimeout>[] = [];
 
-/**
- * @file app.ts
- * @description Main application entry point and coordinator.
- */
-
-/**
- * Handlers for renderer actions.
- */
-async function setTaskDone(idStr: string, done: boolean): Promise<void> {
-    const id = Number(idStr);
-    const snapshot = getTaskById(id);
-    if (!snapshot || pendingTaskUpdates.has(id)) return;
-    pendingTaskUpdates.add(id);
-    mutationGeneration++;
-    updateTaskStatusInState(id, done);
-    const optimistic = getTaskById(id);
-    if (optimistic) updateMessageCard(optimistic);
-    try {
-        const result = await api.toggleDone(idStr, done);
-        if (result.user) updateStats(result.user);
-        if (result.task) applyTaskCompletion(id, result.task);
-        const task = getTaskById(id);
-        if (task) updateMessageCard(task);
-        if (done) events.emit(EVENTS.TASK_COMPLETED, { id: idStr, result });
-    } catch {
-        showToast(state.currentLang === 'ko' ? '상태 업데이트 실패' : 'Failed to update status', 'error');
-        applyTaskCompletion(id, snapshot);
-        const task = getTaskById(id);
-        if (task) updateMessageCard(task);
-    } finally {
-        pendingTaskUpdates.delete(id);
-        mutationGeneration++;
-    }
-}
-
 const handlers: ServiceHandlers = {
-    onToggleDone: safeAsync(setTaskDone, { triggerAuthOverlay: true }),
-
-    onDeleteTask: safeAsync(async (idStr: string) => {
-        const id = Number(idStr);
-        const oldTask = getTaskById(id);
-        if (!oldTask) return;
-
-        // 1. Optimistic Removal
-        deleteTaskFromState(id);
-        removeTaskNode(id);
-
-        try {
-            const result = await api.deleteTask(idStr);
-            if (result && result.user) updateStats(result.user);
-            if (archive.isVisible()) archive.fetch();
-        } catch {
-            // 2. Rollback on Failure
-            showToast(state.currentLang === 'ko' ? '삭제 실패' : 'Delete failed', 'error');
-            // Restore in state
-            if (oldTask.category === 'requested') {
-                state.messages.delegated = upsertItem(state.messages.delegated, oldTask);
-            } else if (oldTask.category === 'personal') {
-                state.messages.inbox = upsertItem(state.messages.inbox, oldTask);
-            } else {
-                state.messages.reference = upsertItem(state.messages.reference, oldTask);
-            }
-            // Since it was removed from DOM, we need to trigger a re-render or re-insert
-            // Full re-render is safest for rollback
-            renderMessages(state.messages);
-        }
-    }, { triggerAuthOverlay: true }),
-    onShowOriginal: safeAsync(async (id: string) => {
-        const data = await api.fetchOriginalMessage(id);
-        const lang = state.currentLang || 'en';
-        const i18n = (I18N_DATA as I18nDictionary)[lang] || (I18N_DATA as I18nDictionary)['en'];
-        const msg = (data && data.original_text) ? data.original_text : i18n.originalNotAvailable;
-        modals.showOriginalModal(msg!);
-    }, { triggerAuthOverlay: true }),
-    onMapAlias: (name: string) => {
-        window.dispatchEvent(new CustomEvent('openAliasMapping', {
-            detail: { name }
-        }));
-    },
-    onConfirmCandidate: safeAsync(async (idStr: string) => setTaskDone(idStr, true), { triggerAuthOverlay: true }),
-    onDismissCandidate: safeAsync(async (idStr: string) => {
-        const id = Number(idStr);
-        const task = getTaskById(id);
-        if (!task) return;
-        try {
-            await api.dismissCompletionCandidate(idStr);
-            // Why: drop the candidate from in-state metadata so the banner clears without a refetch.
-            const raw = task.metadata;
-            const meta: Record<string, unknown> = typeof raw === 'string'
-                ? (JSON.parse(raw || '{}') as Record<string, unknown>)
-                : { ...(raw as Record<string, unknown> || {}) };
-            delete meta.completion_candidate;
-            task.metadata = meta;
-            renderMessages(state.messages);
-        } catch {
-            showToast(state.currentLang === 'ko' ? '처리 실패' : 'Failed to dismiss', 'error');
-        }
-    }, { triggerAuthOverlay: true }),
-    // Why: confirm-first tracking exclusion — confirming parks the task out of active
-    // tracking (archive "Excluded" tab); the card leaves the active list immediately.
-    onConfirmExclusion: safeAsync(async (idStr: string) => {
-        const id = Number(idStr);
-        if (!getTaskById(id)) return;
-        try {
-            const result = await api.confirmExclusion(idStr);
-            if (result && result.user) updateStats(result.user);
-            deleteTaskFromState(id);
-            renderMessages(state.messages);
-            showToast(state.currentLang === 'ko' ? '추적에서 제외되었습니다' : 'Excluded from tracking', 'success');
-        } catch {
-            showToast(state.currentLang === 'ko' ? '처리 실패' : 'Failed to exclude', 'error');
-        }
-    }, { triggerAuthOverlay: true }),
-    onDismissExclusion: safeAsync(async (idStr: string) => {
-        const id = Number(idStr);
-        const task = getTaskById(id);
-        if (!task) return;
-        try {
-            await api.dismissExclusionCandidate(idStr);
-            // Why: drop the candidate from in-state metadata so the banner clears without a refetch.
-            const raw = task.metadata;
-            const meta: Record<string, unknown> = typeof raw === 'string'
-                ? (JSON.parse(raw || '{}') as Record<string, unknown>)
-                : { ...(raw as Record<string, unknown> || {}) };
-            delete meta.exclusion_candidate;
-            task.metadata = meta;
-            renderMessages(state.messages);
-        } catch {
-            showToast(state.currentLang === 'ko' ? '처리 실패' : 'Failed to dismiss', 'error');
-        }
-    }, { triggerAuthOverlay: true }),
-    onWhatsAppLogout: safeAsync(async () => {
-        const lang = state.currentLang || 'en';
-        const i18n = (I18N_DATA as I18nDictionary)[lang] ?? (I18N_DATA as I18nDictionary)['en'];
-        if (!confirm(i18n.logoutConfirm!)) return;
-        await api.logoutWhatsApp();
-        showToast(lang === 'ko' ? '로그아웃 되었습니다.' : 'Logged out successfully.', 'success');
-        checkAllStatus(true);
-    }, { triggerAuthOverlay: true }),
-    onWhatsAppRelink: safeAsync(async () => {
-        updateWhatsAppQR('generating', null, state.currentLang);
-        showWaModal();
-        document.getElementById('waQRSection')?.classList.remove('hidden');
-        document.getElementById('waConnectedSection')?.classList.add('hidden');
-
-        await refreshWhatsAppQR();
-    }, { triggerAuthOverlay: true }),
-    onGmailDisconnect: safeAsync(async () => {
-        const lang = state.currentLang || 'en';
-        const i18n = (I18N_DATA as I18nDictionary)[lang] || (I18N_DATA as I18nDictionary)['en'];
-        if (!confirm(i18n.disconnectConfirm!)) return;
-        const success = await authService.disconnectGmail();
-        if (success) {
-            showToast(lang === 'ko' ? '연동이 해제되었습니다.' : 'Disconnected successfully.', 'success');
-            checkAllStatus(true);
-            document.getElementById('gmailModal')?.classList.add('hidden');
-        } else {
-            showToast(lang === 'ko' ? '연동 해제 실패' : 'Failed to disconnect.', 'error');
-        }
-    }, { triggerAuthOverlay: true }),
-    onGmailConnect: () => {
-        authService.connectGmail();
-    },
-    onSelectTask: (id: number, selected: boolean) => {
-        console.log(`[DEBUG] app.ts - onSelectTask called with id: ${id}, selected: ${selected}`);
-        setTaskSelection(id, selected);
-        updateMergeBar();
-    },
-    // Why: PATCH response carries no body (see handlers.HandlePatchMessageDetails) --
-    // fetchMessages(true) is the only way to pick up derived fields (deadline_date, etc.).
-    onEditSave: safeAsync(async (idStr: string, patch: MessageEditPatch) => {
-        const id = Number(idStr);
-        try {
-            await api.patchMessageDetails({ id, ...patch });
-            await fetchMessages(true);
-        } catch {
-            showToast(state.currentLang === 'ko' ? '수정 실패' : 'Failed to update task', 'error');
-        }
-    }, { triggerAuthOverlay: true }),
-    onToggleSubtask: safeAsync(async (taskIdStr: string, subtaskIndex: number, done: boolean) => {
-        const id = Number(taskIdStr);
-        const snapshot = getTaskById(id);
-        if (!snapshot?.subtasks?.[subtaskIndex] || pendingTaskUpdates.has(id)) return;
-        pendingTaskUpdates.add(id);
-        mutationGeneration++;
-        updateSubtaskStateInState(id, subtaskIndex, done);
-        const optimistic = getTaskById(id);
-        if (optimistic) updateMessageCard(optimistic);
-        try {
-            const result = await api.toggleSubtask(taskIdStr, subtaskIndex, done);
-            if (result.user) updateStats(result.user);
-            if (result.task) applyTaskCompletion(id, result.task);
-            const task = getTaskById(id);
-            if (task) updateMessageCard(task);
-        } catch {
-            showToast(state.currentLang === 'ko' ? '서브태스크 업데이트 실패' : 'Failed to update subtask', 'error');
-            applyTaskCompletion(id, snapshot);
-            const task = getTaskById(id);
-            if (task) updateMessageCard(task);
-        } finally {
-            pendingTaskUpdates.delete(id);
-            mutationGeneration++;
-        }
-    }, { triggerAuthOverlay: true })
+    ...taskHandlers,
+    ...createConnectionHandlers(checkAllStatus),
 };
 
-/**
- * Updates the visibility and count of the Merge Selection Bar.
- */
-const updateMergeBar = () => {
-    const bar = document.getElementById('mergeSelectionBar');
-    const countEl = document.getElementById('mergeBarCount');
-    const count = state.selectedTaskIds.size;
-    
-    if (count >= 2) {
-        bar?.classList.remove('hidden');
-        if (countEl) countEl.textContent = count.toString();
-    } else {
-        bar?.classList.add('hidden');
-    }
-};
-
-/**
- * Fetches and renders messages with robust locking.
- */
-const fetchMessages = safeAsync(async (bypassVisibility: boolean = false) => {
-    if (!bypassVisibility && (state.isFetchingMessages || document.hidden)) return;
-
-    const seq = ++messageRequestSeq;
-    const generation = mutationGeneration;
-    const query = state.taskSearchQuery;
-    const lang = state.currentLang;
-    const useFts = [...query.trim()].length >= 3;
-    state.isFetchingMessages = true;
-    try {
-        const data: CategorizedMessages & { messages?: CategorizedMessages, user?: UserProfile } = useFts
-            ? await api.searchActiveMessages(query, lang)
-            : await api.fetchMessages(lang);
-        if (seq !== messageRequestSeq || generation !== mutationGeneration || pendingTaskUpdates.size > 0) return;
-
-        const categorized = data.messages || data;
-        if (!useFts && 'user' in data && data.user) updateStats(data.user);
-        state.isTaskSearchResult = useFts;
-        updateMessages(categorized);
-        renderMessages(state.messages);
-        triggerBatchTranslation();
-    } catch (error) {
-        if (seq !== messageRequestSeq) return;
-        throw error;
-    } finally {
-        if (seq === messageRequestSeq) state.isFetchingMessages = false;
-    }
-}, {
-    triggerAuthOverlay: true,
-    onError: error => showToast(getErrorMessage(error), 'error'),
-});
-
-/**
- * Why: Triggers translation for visible untranslated items in a single batch.
- * Consistent with User Requirement: Execute during lang change and transitions.
- */
-function triggerBatchTranslation(): void {
-    const ids = getVisibleUntranslatedIds();
-    if (ids.length === 0) return;
-
-    const targetLang = state.currentLang || 'en';
-    if (targetLang === 'en') return;
-
-    const messages = state.messages;
-    const findMsg = (id: number, sourceTitle?: string) => {
-        if (state.currentLang !== targetLang || state.messages !== messages) return undefined;
-        const message = getTaskById(id);
-        return sourceTitle === undefined || message?.task === sourceTitle ? message : undefined;
-    };
-
-    // Mark translating + show spinner immediately (also prevents duplicate triggers)
-    ids.forEach(id => {
-        const m = findMsg(id);
-        if (m) { m.is_translating = true; updateMessageCard(m); }
-    });
-
-    // Merge each translation into state and repaint that card as it arrives (progressive).
-    ids.forEach(id => {
-        const sourceTitle = findMsg(id)?.task;
-        if (sourceTitle === undefined) return;
-        api.requestTranslation(id, targetLang, sourceTitle)
-            .then(raw => {
-                const m = findMsg(id, sourceTitle);
-                if (!m) return;
-                if (raw) {
-                    // Mirror backend ApplyTranslations: overwrite task (+ subtasks) with the
-                    // parsed translation. task_ko is set as the "translated" sentinel so the
-                    // next poll's getVisibleUntranslatedIds does not re-trigger this card.
-                    const { task, subtasks } = parseTranslatedText(raw);
-                    m.task = task;
-                    m.task_ko = task;
-                    if (subtasks.length && m.subtasks && m.subtasks.length === subtasks.length) {
-                        subtasks.forEach((st, j) => { m.subtasks![j].task = st; });
-                    }
-                }
-                m.is_translating = false;
-                updateMessageCard(m);
-            })
-            .catch(err => {
-                const m = findMsg(id, sourceTitle);
-                if (!m) return;
-                m.is_translating = false;
-                m.translation_error = getErrorMessage(err);
-                updateMessageCard(m);
-                console.error('[I18N] translation failed', id, err);
-            });
-    });
-}
-
-/**
- * Checks all status channels with robust locking.
- */
-const checkAllStatus = safeAsync(async (bypassVisibility: boolean = false) => {
-    if (state.isFetchingStatus || (!bypassVisibility && document.hidden)) return;
-
-    state.isFetchingStatus = true;
-    const snapshot: ConnectionsState = {
-        gmail: { connected: false },
-        whatsapp: { connected: false },
-        telegram: { status: 'disconnected' },
-        slack: { connected: false },
-        line: { connected: false },
-    };
-    try {
-        await Promise.allSettled([
-            api.fetchSlackStatus().then(d => {
-                const connected = isStatusConnected(d.status);
-                updateSlackStatus(connected, { stale: d.stale === true, lastScanAt: d.last_scan_at });
-                snapshot.slack = {
-                    connected,
-                    stale: d.stale === true,
-                    lastScanAt: d.last_scan_at,
-                    userToken: d.user_token,
-                    userTokenSlackId: d.user_token_slack_id,
-                };
-            }),
-            api.fetchWhatsAppStatus().then(d => {
-                if (!d) return;
-                const connected = isStatusConnected(d.status);
-                state.waConnected = connected;
-                updateWhatsAppStatus(d.status);
-                snapshot.whatsapp = { connected, deviceName: d.device_name };
-            }),
-            authService.checkGmailStatus().then(d => {
-                state.gmailConnected = d.connected;
-                updateGmailStatus(d.connected, d.email, { stale: d.stale === true, lastScanAt: d.last_scan_at });
-                snapshot.gmail = { connected: d.connected, email: d.email, stale: d.stale === true, lastScanAt: d.last_scan_at };
-            }),
-            api.fetchTelegramStatus().then(d => {
-                if (!d) return;
-                updateTelegramStatus(d.status);
-                snapshot.telegram = {
-                    status: d.status,
-                    hasCredentials: d.has_credentials,
-                    phoneMasked: d.phone_masked,
-                    appIdMasked: d.app_id_masked,
-                };
-            }).catch(() => updateTelegramStatus('disconnected')),
-            api.fetchLINEStatus().then(d => {
-                const connected = d?.status === 'connected';
-                updateLINEStatus(d?.status ?? 'disconnected');
-                snapshot.line = { connected };
-            }).catch(() => updateLINEStatus('disconnected'))
-        ]);
-        renderConnections(snapshot);
-    } finally {
-        state.isFetchingStatus = false;
-    }
-    // Why: status polling is the first caller to see a dead session on an idle
-    // dashboard — without the overlay trigger the page silently renders empty.
-}, { triggerAuthOverlay: true });
-
-/**
- * Opens the Settings modal pre-focused on the Connections tab.
- * Why: Top channel icons no longer trigger per-channel modals directly — they all funnel into one place.
- */
-function openConnectionsSettings(): void {
-    const modal = document.getElementById('settingsModal');
-    if (!modal) return;
-    modal.classList.remove('hidden');
-    (modal as HTMLElement).style.display = 'flex';
-    (document.querySelector('[data-settings-tab="connectionsTab"]') as HTMLElement | null)?.click();
-    setupConnectionsTab();
-}
-
-/**
- * Fetches user profile and updates state.
- */
 const fetchUserProfile = safeAsync(async () => {
     if (isFetchingUserProfile) return;
     isFetchingUserProfile = true;
@@ -456,8 +57,6 @@ const fetchUserProfile = safeAsync(async () => {
     // Call fetchMessages AFTER releasing the lock to avoid blocking
     await fetchMessages(true);
 }, { triggerAuthOverlay: true });
-
-
 
 // --- Event Subscriptions ---
 
@@ -473,9 +72,6 @@ events.on(EVENTS.LANGUAGE_CHANGED, () => {
     rerenderConnections();
 });
 
-/**
- * Initializes theme and theme toggle.
- */
 const initTheme = () => {
     setTheme(state.currentTheme || 'dark');
     bindThemeToggle((isLight: boolean) => {
@@ -486,9 +82,6 @@ const initTheme = () => {
     });
 };
 
-/**
- * Initializes language selector.
- */
 const initLanguageSelector = () => {
     const langSelect = document.getElementById('languageSelect') as HTMLSelectElement;
     if (langSelect) {
@@ -497,7 +90,7 @@ const initLanguageSelector = () => {
             const target = e.target as HTMLSelectElement;
             const lang = target.value;
             updateLang(lang);
-            ++messageRequestSeq;
+            invalidatePendingFetches();
             updateMessages({ inbox: [], delegated: [], reference: [] });
             renderMessages(state.messages);
             events.emit(EVENTS.LANGUAGE_CHANGED, lang);
@@ -515,131 +108,10 @@ const initLanguageSelector = () => {
     }
 };
 
-/**
- * Initializes navigation and view switching.
- */
-const initNavigation = () => {
-    const showView = (view: string) => {
-        console.log(`[Navigation] Switching to: ${view}`);
-        window.scrollTo(0, 0);
-        const dashboardContent = document.getElementById('dashboardContent');
-        const dashboardHeader = document.querySelector('.dashboard-header');
-        const archiveSection = document.getElementById('archiveSection');
-        const insightsSection = document.getElementById('insightsSection');
-        const guideSection = document.getElementById('guideSection');
-        const navTabs = document.querySelectorAll('.c-main-nav__item');
-
-        [dashboardContent, dashboardHeader, archiveSection, insightsSection, guideSection].forEach(el => {
-            el?.classList.add('hidden');
-        });
-
-        if (view === 'archive') {
-            archiveSection?.classList.remove('hidden');
-            archive.onShow();
-        } else if (view === 'insights') {
-            insightsSection?.classList.remove('hidden');
-            // Allow browser to perform layout before initializing charts
-            requestAnimationFrame(() => {
-                insights.onShow();
-            });
-        } else if (view === 'guide') {
-            guideSection?.classList.remove('hidden');
-            guide.onShow();
-        } else {
-            dashboardContent?.classList.remove('hidden');
-            dashboardHeader?.classList.remove('hidden');
-            fetchMessages(true);
-        }
-
-        navTabs.forEach(tab => {
-            const isMatch = tab.getAttribute('data-view') === view;
-            tab.classList.toggle('c-main-nav__item--active', isMatch);
-        });
-    };
-
-    // Event Delegation for Main Navigation
-    const navContainer = document.querySelector('.c-main-nav');
-    if (navContainer) {
-        navContainer.addEventListener('click', (e) => {
-            const target = (e.target as HTMLElement).closest('.c-main-nav__item') as HTMLElement;
-            if (!target) return;
-            
-            const view = target.getAttribute('data-view');
-            if (view) showView(view);
-        });
-    }
-
-    const closeArchive = () => showView('dashboard');
-    document.getElementById('closeArchiveBtn')?.addEventListener('click', closeArchive);
-    document.getElementById('backToDashBtn')?.addEventListener('click', closeArchive);
-};
-
-let qrRefreshInterval: ReturnType<typeof setInterval> | null = null;
-let qrTimerInterval: ReturnType<typeof setInterval> | null = null;
-const QR_EXPIRY_SECONDS = 20;
-
-/**
- * Starts automatic QR refresh and countdown timer.
- */
-const startQRAutoRefresh = () => {
-    stopQRAutoRefresh();
-
-    let remaining = QR_EXPIRY_SECONDS;
-    updateQRTimer(remaining, QR_EXPIRY_SECONDS);
-
-    qrTimerInterval = setInterval(() => {
-        remaining--;
-        if (remaining < 0) remaining = 0;
-        updateQRTimer(remaining, QR_EXPIRY_SECONDS);
-    }, 1000);
-
-    qrRefreshInterval = setInterval(async () => {
-        if (state.waConnected) {
-            stopQRAutoRefresh();
-            return;
-        }
-        await refreshWhatsAppQR();
-    }, QR_EXPIRY_SECONDS * 1000);
-};
-
-const stopQRAutoRefresh = () => {
-    if (qrRefreshInterval) clearInterval(qrRefreshInterval);
-    if (qrTimerInterval) clearInterval(qrTimerInterval);
-};
-
-const refreshWhatsAppQR = async () => {
-    try {
-        const data = await api.getWhatsAppQR();
-        if (data.qr) {
-            updateWhatsAppQR('show', data.qr, state.currentLang);
-            startQRAutoRefresh();
-        }
-    } catch (e: unknown) {
-        updateWhatsAppQR('error', getErrorMessage(e) || 'Failed to fetch QR', state.currentLang);
-        stopQRAutoRefresh();
-    }
-};
-
-/**
- * Initializes static action buttons and global event delegation.
- */
 const initActionButtons = () => {
-    bindGetQRBtn(async () => {
-        updateWhatsAppQR('generating', null, state.currentLang);
-        await refreshWhatsAppQR();
+    bindGetQRBtn(() => linkWithQR(checkAllStatus));
 
-        const pollStatus = setInterval(async () => {
-            await checkAllStatus(true);
-            if (state.waConnected) {
-                clearInterval(pollStatus);
-                stopQRAutoRefresh();
-                updateWhatsAppQR('success', null, state.currentLang);
-            }
-        }, 3001);
-    });
-
-    // Top channel icons → unified Settings → Connections tab.
-    // Per-channel sub-modals are opened from the cards themselves, not from the dashboard header.
+    // Why: per-channel sub-modals open from the connection cards, not from the header icons.
     bindWhatsAppStatus(openConnectionsSettings);
     bindGmailStatus(openConnectionsSettings);
     bindTelegramStatus(openConnectionsSettings);
@@ -672,64 +144,9 @@ const initActionButtons = () => {
 
     bindGlobalClicks({});
 
-    // --- Merge Logic ---
-    document.getElementById('mergeTasksBtn')?.addEventListener('click', () => {
-        const ids = Array.from(state.selectedTaskIds).sort((a, b) => a - b);
-        if (ids.length < 2) return;
-        
-        const lang = state.currentLang || 'en';
-        const modal = document.getElementById('mergeConfirmModal');
-        const desc = document.getElementById('mergeConfirmDesc');
-        if (!modal || !desc) return;
-
-        // Find titles from current messages state
-        const allMsgs = [...state.messages.inbox, ...state.messages.delegated, ...state.messages.reference];
-        const getTitle = (id: number) => {
-            const m = allMsgs.find(msg => msg.id === id);
-            return m ? (m.task.length > 50 ? m.task.substring(0, 47) + '...' : m.task) : `#${id}`;
-        };
-
-        const destId = ids[0];
-        const sourceIds = ids.slice(1);
-        const destTitle = escapeHTML(getTitle(destId));
-        const sourceTitles = sourceIds.map(id => `<strong>"${escapeHTML(getTitle(id))}"</strong>`).join(', ');
-
-        const msgHtml = lang === 'ko'
-            ? `${sourceTitles} 를 <br><span class="u-text-accent"><strong>"${destTitle}"</strong></span> (으)로 병합하시겠습니까?`
-            : `${sourceTitles} will be merged into <br><span class="u-text-accent"><strong>"${destTitle}"</strong></span>. Proceed?`;
-
-        desc.innerHTML = msgHtml;
-        modal.classList.remove('hidden');
-
-        const confirmBtn = document.getElementById('confirmMergeBtn');
-        const handleConfirm = async () => {
-            modal.classList.add('hidden');
-            confirmBtn?.removeEventListener('click', handleConfirm);
-            
-            try {
-                await api.mergeTasks(sourceIds, destId);
-                showToast(lang === 'ko' ? '병합 완료' : 'Merged successfully', 'success');
-                clearTaskSelection();
-                updateMergeBar();
-                fetchMessages(true);
-            } catch (e: unknown) {
-                showToast(getErrorMessage(e) || 'Merge failed', 'error');
-            }
-        };
-        confirmBtn?.addEventListener('click', handleConfirm, { once: true });
-    });
-
-    document.getElementById('clearSelectionBtn')?.addEventListener('click', () => {
-        clearTaskSelection();
-        updateMergeBar();
-        // Use local render for speed instead of full fetch
-        renderMessages(state.messages);
-    });
+    initMergeControls(() => fetchMessages(true));
 };
 
-/**
- * Recursive Polling Helper to prevent overlapping requests.
- */
 const schedulePoll = (task: (bypass: boolean) => Promise<void>, interval: number) => {
     const timer = setTimeout(async () => {
         try {
@@ -745,9 +162,6 @@ const schedulePoll = (task: (bypass: boolean) => Promise<void>, interval: number
     activeTimers.push(timer);
 };
 
-/**
- * Initializes tab visibility listener for immediate refresh.
- */
 const initVisibilityListener = () => {
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
@@ -759,9 +173,6 @@ const initVisibilityListener = () => {
     });
 };
 
-/**
- * Initializes background polling.
- */
 const initPolling = () => {
     activeTimers.forEach(clearTimeout);
     activeTimers.length = 0;
@@ -771,9 +182,6 @@ const initPolling = () => {
     schedulePoll(checkAllStatus, POLLING_INTERVALS.WHATSAPP); 
 };
 
-/**
- * Main application initialization.
- */
 const initApp = () => {
     console.log("Initializing Modular App...");
 
@@ -828,7 +236,7 @@ const initApp = () => {
     let taskSearchDebounce: ReturnType<typeof setTimeout> | undefined;
     document.getElementById('taskSearch')?.addEventListener('input', (e) => {
         clearTimeout(taskSearchDebounce);
-        ++messageRequestSeq;
+        invalidatePendingFetches();
         state.taskSearchQuery = (e.target as HTMLInputElement).value;
         state.isTaskSearchResult = [...state.taskSearchQuery.trim()].length >= 3;
         updateMessages({ inbox: [], delegated: [], reference: [] });
@@ -848,18 +256,9 @@ const initApp = () => {
     });
     setTimeout(() => (document.querySelector('[data-tab="receivedTasksTab"]') as HTMLElement)?.click(), 500);
 
-    document.getElementById('cmtViewMine')?.addEventListener('click', () => {
-        document.getElementById('cmtViewMine')?.classList.add('active');
-        document.getElementById('cmtViewWaiting')?.classList.remove('active');
-        void loadCommitmentsTab('mine');
-    });
-    document.getElementById('cmtViewWaiting')?.addEventListener('click', () => {
-        document.getElementById('cmtViewWaiting')?.classList.add('active');
-        document.getElementById('cmtViewMine')?.classList.remove('active');
-        void loadCommitmentsTab('waiting');
-    });
+    initCommitmentsToggle();
 
-    initNavigation();
+    initNavigation(() => fetchMessages(true));
     initActionButtons();
     
     // Initialize Event Delegation for all grids
@@ -880,84 +279,5 @@ const initApp = () => {
     initPolling();
     initVisibilityListener();
 };
-
-// Why: Remember the active commitment view so a language switch can re-fetch it.
-let currentCommitmentView: 'mine' | 'waiting' = 'mine';
-
-async function loadCommitmentsTab(view: 'mine' | 'waiting'): Promise<void> {
-    currentCommitmentView = view;
-    try {
-        const resp = await api.fetchCommitments(view, state.currentLang || 'en');
-        renderCommitmentsView(resp);
-    } catch {
-        showToast('Failed to load commitments', 'error');
-    }
-}
-
-// Why: Commitment task text is translated server-side per request, so a language
-// switch must re-fetch the active commitments tab (fetchMessages alone won't cover it).
-function reloadCommitmentsIfActive(): void {
-    if (document.getElementById('commitmentsTab')?.classList.contains('active')) {
-        void loadCommitmentsTab(currentCommitmentView);
-    }
-}
-
-function renderCommitmentsView(resp: import('./types').CommitmentsResponse): void {
-    const { sortCommitments, formatDeadlineDisplay } = cmtLogic;
-    const sorted = sortCommitments(resp);
-    const stalledTotal = (resp.stalled?.mine?.length ?? 0) + (resp.stalled?.observed?.length ?? 0);
-    const total = sorted.overdue.length + sorted.undated.length + sorted.active.length + stalledTotal;
-
-    const emptyEl = document.getElementById('commitmentsEmpty');
-    if (emptyEl) emptyEl.classList.toggle('hidden', total > 0);
-
-    const renderList = (listId: string, sectionId: string, items: import('./types').CommitmentItem[]) => {
-        const section = document.getElementById(sectionId);
-        if (section) section.classList.toggle('hidden', items.length === 0);
-        const el = document.getElementById(listId);
-        if (!el) return;
-        el.innerHTML = items.map(item => {
-            const dl = formatDeadlineDisplay(item);
-            const dlAttr = item.deadline_inferred ? ` title="${escapeHTML(I18N_DATA[state.currentLang]?.deadlineInferred ?? 'AI-inferred date')}"` : '';
-            return `<div class="c-task-card c-task-card--commitment">
-                <span class="c-task-card__task">${escapeHTML(item.task)}</span>
-                ${dl ? `<span class="c-task-card__deadline"${dlAttr}>${escapeHTML(dl)}</span>` : ''}
-                <span class="c-task-card__meta">${escapeHTML(item.source)}/${escapeHTML(item.room)}</span>
-                <span class="c-task-card__days">D+${Number(item.days_open)}</span>
-            </div>`;
-        }).join('');
-    };
-
-    renderList('commitmentsOverdueList', 'commitmentsOverdue', sorted.overdue);
-    renderList('commitmentsUndatedList', 'commitmentsUndated', sorted.undated);
-    renderList('commitmentsActiveList', 'commitmentsActive', sorted.active);
-
-    const stalled = resp.stalled;
-    const stalledSection = document.getElementById('stalledSection');
-    const hasStalled = stalled && (stalled.mine.length > 0 || stalled.observed.length > 0);
-    if (stalledSection) stalledSection.classList.toggle('hidden', !hasStalled);
-
-    if (hasStalled) {
-        const mineEl = document.getElementById('stalledMineList');
-        if (mineEl) mineEl.innerHTML = stalled.mine.map(s => stalledCardHTML(s, 'mine')).join('');
-
-        const obsEl = document.getElementById('stalledObservedList');
-        if (obsEl) obsEl.innerHTML = stalled.observed.map(s => stalledCardHTML(s, 'observed')).join('');
-    }
-}
-
-// Why: mine/observed differ only by left-bar color; requester→assignee is the primary
-// info, so parties are emphasized and the emoji badge is dropped as visual noise.
-function stalledCardHTML(s: import('./types').StalledItem, kind: 'mine' | 'observed'): string {
-    return `<div class="c-task-card c-task-card--stalled c-task-card--stalled-${kind}">
-                <span class="c-task-card__parties">
-                    <span class="c-task-card__party">${escapeHTML(s.requester)}</span>
-                    <span class="c-task-card__arrow">→</span>
-                    <span class="c-task-card__party c-task-card__party--assignee">${escapeHTML(s.assignee)}</span>
-                </span>
-                <span class="c-task-card__task">${escapeHTML(s.task)}</span>
-                <span class="c-task-card__days">D+${Number(s.days_stalled)}</span>
-            </div>`;
-}
 
 document.addEventListener('DOMContentLoaded', initApp);
