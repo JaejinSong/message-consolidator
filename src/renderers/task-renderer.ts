@@ -1,4 +1,5 @@
 import { ICONS } from '../icons';
+import { escapeHTML } from '../utils';
 
 /**
  * @file task-renderer.ts
@@ -19,7 +20,7 @@ export function renderSourceList(channels?: string[], fallback?: string): string
         const label = getChannelLabel(channel);
         
         return `
-            <div class="task-card__source-icon task-card__source-icon--${channel.toLowerCase()}" 
+            <div class="task-card__source-icon task-card__source-icon--${escapeHTML(channel.toLowerCase())}" 
                  title="${label}" 
                  aria-label="${label}">
                 ${icon}

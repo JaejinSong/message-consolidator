@@ -136,7 +136,7 @@ function renderNetworkSVG(container: HTMLElement, nodes: IReportNode[], links: I
             x1: s.x, y1: s.y, x2: t.x, y2: t.y,
             'stroke-width': sw, stroke: 'var(--text-dim)', opacity: '0.2'
         });
-        line.addEventListener('mousemove', (e) => showTooltip(e as MouseEvent, `<b>${escapeHTML(getNodeName(nodes, l.source))} ↔ ${escapeHTML(getNodeName(nodes, l.target))}</b><br/>Connections: ${l.weight || 1}`));
+        line.addEventListener('mousemove', (e) => showTooltip(e as MouseEvent, `<b>${escapeHTML(getNodeName(nodes, l.source))} ↔ ${escapeHTML(getNodeName(nodes, l.target))}</b><br/>Connections: ${escapeHTML(String(l.weight || 1))}`));
         line.addEventListener('mouseenter', () => { line.setAttribute('opacity', '0.9'); line.setAttribute('stroke', NODE_COLORS.me); });
         line.addEventListener('mouseleave', () => { hideTooltip(); line.setAttribute('opacity', '0.2'); line.setAttribute('stroke', 'var(--text-dim)'); });
         lineEls.push({ el: line, source: l.source, target: l.target });
@@ -174,7 +174,7 @@ function renderNetworkSVG(container: HTMLElement, nodes: IReportNode[], links: I
 
         nodeEls.set(n.id, { g, circle });
 
-        g.addEventListener('mousemove', (e) => showTooltip(e as MouseEvent, `<b>${escapeHTML(raw)}</b><br/>Activity: ${n.value}<br/>${escapeHTML(n.category || 'External')}`));
+        g.addEventListener('mousemove', (e) => showTooltip(e as MouseEvent, `<b>${escapeHTML(raw)}</b><br/>Activity: ${escapeHTML(String(n.value))}<br/>${escapeHTML(n.category || 'External')}`));
         g.addEventListener('mouseenter', () => {
             circle.setAttribute('stroke', 'var(--text-main)');
             circle.setAttribute('stroke-width', '2');
@@ -304,7 +304,7 @@ function renderMatrixSVG(container: HTMLElement, nodes: IReportNode[], links: IR
                 const tgtName = getFullName(tgt);
                 const rowPct = Math.round(val / (rowTotals.get(src) || 1) * 100);
                 const colPct = Math.round(val / (colTotals.get(tgt) || 1) * 100);
-                const tip = `<b>${escapeHTML(srcName)} → ${escapeHTML(tgtName)}</b><br/>${val}건<br/><span style="color:var(--text-dim)">${srcName} 발신의 ${rowPct}% &nbsp;·&nbsp; ${tgtName} 수신의 ${colPct}%</span>`;
+                const tip = `<b>${escapeHTML(srcName)} → ${escapeHTML(tgtName)}</b><br/>${escapeHTML(String(val))}건<br/><span style="color:var(--text-dim)">${escapeHTML(srcName)} 발신의 ${rowPct}% &nbsp;·&nbsp; ${escapeHTML(tgtName)} 수신의 ${colPct}%</span>`;
                 cell.addEventListener('mousemove', (e) => showTooltip(e as MouseEvent, tip));
                 cell.addEventListener('mouseleave', () => hideTooltip());
             }
@@ -352,17 +352,17 @@ export const reportsRenderer = {
             const kind = isDaily ? 'daily' : 'weekly';
             const kindLabel = isDaily ? 'Daily Report' : 'Weekly Report';
             const dateText = isDaily ? item.start_date : `${item.start_date} ~ ${item.end_date}`;
-            const customTitle = item.title ? ` <span class="c-insights-report-item__custom-title">${item.title}</span>` : '';
+            const customTitle = item.title ? ` <span class="c-insights-report-item__custom-title">${escapeHTML(item.title)}</span>` : '';
 
             btn.innerHTML = `
                 <div class="c-insights-report-item__content">
-                    <span class="c-insights-report-item__date">${dateText}</span>
+                    <span class="c-insights-report-item__date">${escapeHTML(dateText)}</span>
                     <div class="c-insights-report-item__title">
                         <span class="c-insights-report-item__kind c-insights-report-item__kind--${kind}">${kindLabel}</span>
                         ${statusTag}${customTitle}
                     </div>
                 </div>
-                <button class="c-insights-report-item__delete" data-id="${item.id}" title="${i18n.delete || 'Delete'}">
+                <button class="c-insights-report-item__delete" data-id="${escapeHTML(String(item.id))}" title="${i18n.delete || 'Delete'}">
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M9 3v1H4v2h1v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6h1V4h-5V3zm0 5h2v9H9zm4 0h2v9h-2z"/></svg>
                 </button>
             `;
@@ -399,7 +399,7 @@ export const reportsRenderer = {
                     const component = isActivity
                         ? this.renderActivityComponent(data, i18n)
                         : this.renderStalledTasksComponent(data, i18n);
-                    renderedHTML = renderedHTML.replace(RE_HTML_JSON_BLOCK, component);
+                    renderedHTML = renderedHTML.replace(RE_HTML_JSON_BLOCK, () => component);
                 } catch (e) {
                     console.error("[ReportsRenderer] JSON parse failed:", e);
                 }
@@ -442,7 +442,7 @@ export const reportsRenderer = {
             <tr>
                 <td class="c-report-table__cell--rank">${idx + 1}</td>
                 <td><span class="c-report-customer-name">${escapeHTML(item.customer || '-')}</span></td>
-                <td class="c-report-table__cell--count"><span class="c-report-delay-value">${item.count || 0}</span></td>
+                <td class="c-report-table__cell--count"><span class="c-report-delay-value">${escapeHTML(String(item.count || 0))}</span></td>
                 <td class="c-report-table__cell--summary">${escapeHTML(item.summary || '-')}</td>
             </tr>
         `).join('');
@@ -464,15 +464,15 @@ export const reportsRenderer = {
     },
 
     renderStalledTasksComponent(data: StalledTaskRow[], i18n: I18nEntry): string {
-        const stripType = (s: string) => s.replace(/\s*[((](내부|외부|Internal|External)[))]$/i, '').trim();
+        const stripType = (s: string) => String(s).replace(/\s*[((](내부|외부|Internal|External)[))]$/i, '').trim();
         const rows = data.map(item => `
             <tr>
-                <td class="c-report-table__cell--source">${item.source || '-'}</td>
-                <td><span class="u-font-bold">${stripType(item.requester || '-')}</span></td>
-                <td>${stripType(item.assignee || '-')}</td>
-                <td><span class="c-report-badge c-report-badge--stalled">${item.status || 'STALLED'}</span></td>
-                <td class="c-report-table__cell--days"><span class="c-report-delay-value">${item.days || 0}</span> ${i18n.days || '일'}</td>
-                <td>${item.task || '-'}</td>
+                <td class="c-report-table__cell--source">${escapeHTML(String(item.source || '-'))}</td>
+                <td><span class="u-font-bold">${escapeHTML(stripType(item.requester || '-'))}</span></td>
+                <td>${escapeHTML(stripType(item.assignee || '-'))}</td>
+                <td><span class="c-report-badge c-report-badge--stalled">${escapeHTML(String(item.status || 'STALLED'))}</span></td>
+                <td class="c-report-table__cell--days"><span class="c-report-delay-value">${escapeHTML(String(item.days || 0))}</span> ${i18n.days || '일'}</td>
+                <td>${escapeHTML(String(item.task || '-'))}</td>
             </tr>
         `).join('');
 

@@ -5,6 +5,7 @@
  * All data and localization must be injected by the controller.
  */
 
+import { escapeHTML } from './utils';
 import { IReportData, UserStats, TokenUsage, I18nEntry, TimeSeriesPoint } from './types';
 import { generateHeatmapData, HeatmapCell } from './logic';
 import { reportsRenderer } from './renderers/reports-renderer';
@@ -42,6 +43,7 @@ export const insightsRenderer = {
         const costDetail = monthlyByProvider.length > 0
             ? monthlyByProvider.map(p => `${p.provider} $${p.cost.toFixed(2)}`).join(' · ')
             : model;
+        const safeCostDetail = escapeHTML(costDetail);
         const todayThinkPart = todayThinking > 0 ? ` / 생각 ${todayThinking.toLocaleString()}` : '';
         const monthlyThinkPart = monthlyThinking > 0 ? ` / 생각 ${monthlyThinking.toLocaleString()}` : '';
 
@@ -61,7 +63,7 @@ export const insightsRenderer = {
                 <div class="c-ai-usage__item">
                     <span class="c-ai-usage__value">${costStr}</span>
                     <span class="c-ai-usage__info">${i18n.estimatedCost || '추정 비용'}</span>
-                    <span class="c-ai-usage__detail">${costDetail}</span>
+                    <span class="c-ai-usage__detail">${safeCostDetail}</span>
                     ${monthlyCacheHitRate > 0 ? `<span class="c-ai-usage__detail">${i18n.cacheHitRate || '캐시 적중'} ${(monthlyCacheHitRate * 100).toFixed(0)}% (${monthlyCached.toLocaleString()} tok)</span>` : ''}
                 </div>
             </div>
@@ -175,7 +177,7 @@ export const insightsRenderer = {
                 t.className = 'c-insights-tooltip';
                 document.body.appendChild(t);
             }
-            t.innerHTML = `<strong>${name}</strong><br/>${value.toLocaleString()}건 &nbsp; ${pct}%`;
+            t.innerHTML = `<strong>${escapeHTML(name)}</strong><br/>${value.toLocaleString()}건 &nbsp; ${pct}%`;
             t.style.left = (ev.pageX + 15) + 'px';
             t.style.top = (ev.pageY + 15) + 'px';
             t.classList.add('c-insights-tooltip--active');
@@ -284,7 +286,7 @@ export const insightsRenderer = {
         const counts = JSON.parse(cell.dataset.counts || '{}');
         const detail = Object.entries(counts).map(([k, v]) => `${k}:${v}`).join(', ');
         
-        t.innerHTML = `<strong>${cell.dataset.date}</strong><br/>Total: ${cell.dataset.count}<br/><small>${detail}</small>`;
+        t.innerHTML = `<strong>${escapeHTML(cell.dataset.date)}</strong><br/>Total: ${escapeHTML(cell.dataset.count)}<br/><small>${escapeHTML(detail)}</small>`;
         const offsetVal = 15;
         t.style.left = (e.pageX + offsetVal) + 'px';
         t.style.top = (e.pageY + offsetVal) + 'px';
@@ -378,7 +380,7 @@ export const insightsRenderer = {
             hit.addEventListener('mousemove', (ev) => {
                 let t = document.getElementById('anki-tooltip');
                 if (!t) { t = document.createElement('div'); t.id = 'anki-tooltip'; t.className = 'c-insights-tooltip'; document.body.appendChild(t); }
-                t.innerHTML = `<strong>${p.date}</strong><br/>${p.total.toLocaleString()}건`;
+                t.innerHTML = `<strong>${escapeHTML(p.date)}</strong><br/>${p.total.toLocaleString()}건`;
                 t.style.left = ((ev as MouseEvent).pageX + 15) + 'px';
                 t.style.top = ((ev as MouseEvent).pageY + 15) + 'px';
                 t.classList.add('c-insights-tooltip--active');
@@ -463,7 +465,7 @@ export const insightsRenderer = {
         const retryMsg = i18n.retryLanguageSelection || "다시 한 번 언어를 선택해 주세요";
         container.innerHTML = `
             <div class="c-report-error u-p-8 u-text-error">
-                ${message}
+                ${escapeHTML(message)}
                 <div class="u-mt-2 u-text-dim u-text-xs">${retryMsg}</div>
             </div>`;
     }

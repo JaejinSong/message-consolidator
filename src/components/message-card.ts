@@ -121,7 +121,8 @@ export function MessageCard(props: MessageCardProps): string {
     // Completion candidate takes priority so the two banners never stack.
     const exclusionCand = metadata?.exclusion_candidate as { status?: string; days_stalled?: number } | undefined;
     const hasPendingExclusion = !done && !hasPendingCandidate && exclusionCand?.status === 'pending';
-    const exclusionDays = exclusionCand?.days_stalled ?? 31;
+    // Why: metadata is copied from the model's JSON as is, so this "number" can carry markup.
+    const exclusionDays = Number(exclusionCand?.days_stalled ?? 31) || 31;
     const exclusionCandidateHtml = hasPendingExclusion ? `
         <div class="c-message-card__completion-candidate c-message-card__completion-candidate--exclusion" role="status">
             <span class="c-message-card__completion-candidate-label">${lang === 'ko' ? `⏸️ ${exclusionDays}일 이상 멈춰있는 업무입니다 — 추적을 제외할까요?` : `⏸️ Idle for ${exclusionDays}+ days — exclude from tracking?`}</span>
@@ -260,7 +261,7 @@ export function MessageCard(props: MessageCardProps): string {
                         <button class="c-message-card__inline-action map-alias-btn"
                                 data-action="map-alias" 
                                 data-name="${escapeHTML(requester)}" 
-                                data-source="${source}" 
+                                data-source="${escapeHTML(source)}" 
                                 title="Map User">🔗</button>
                     </div>
                     <div class="c-message-card__assignee" title="Assignee">
@@ -270,8 +271,8 @@ export function MessageCard(props: MessageCardProps): string {
                 </div>
                 
                 <div class="c-message-card__time-group">
-                    <div class="c-message-card__timestamp">${displayTime}</div>
-                    ${updatedDisplay ? `<div class="c-message-card__updated" title="Last update">↻ ${updatedDisplay}</div>` : ''}
+                    <div class="c-message-card__timestamp">${escapeHTML(displayTime)}</div>
+                    ${updatedDisplay ? `<div class="c-message-card__updated" title="Last update">↻ ${escapeHTML(updatedDisplay)}</div>` : ''}
                     ${deadlineBadge ? `<div class="c-message-card__deadline">${deadlineBadge}</div>` : ''}
                 </div>
             </div>

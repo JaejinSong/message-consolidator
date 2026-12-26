@@ -495,7 +495,7 @@ export function renderArchive(messages: Message[]): void {
             <tr class="${rowClass}">
                 <td><input type="checkbox" class="archive-check" data-id="${m.id}"></td>
                 <td>
-                    <div class="c-archive-table__source" title="${m.source.toUpperCase()}">
+                    <div class="c-archive-table__source" title="${escapeHTML(m.source.toUpperCase())}">
                         ${sourceIcon}
                     </div>
                 </td>
@@ -503,8 +503,8 @@ export function renderArchive(messages: Message[]): void {
                 <td class="c-archive-table__task">${trashIcon}${escapeHTML(m.task)}</td>
                 <td class="c-archive-table__meta">${escapeHTML(m.requester)}</td>
                 <td class="c-archive-table__meta">${assigneeHtml}</td>
-                <td class="c-archive-table__meta">${TimeService.formatDisplayTime(ts, state.currentLang)}</td>
-                <td class="c-archive-table__meta">${compTs !== '-' ? TimeService.formatDisplayTime(compTs, state.currentLang) : '-'}</td>
+                <td class="c-archive-table__meta">${escapeHTML(TimeService.formatDisplayTime(ts, state.currentLang))}</td>
+                <td class="c-archive-table__meta">${compTs !== '-' ? escapeHTML(TimeService.formatDisplayTime(compTs, state.currentLang)) : '-'}</td>
             </tr>
         `;
     }).join('');

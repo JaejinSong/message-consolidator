@@ -3,8 +3,10 @@ import { TimeService, escapeHTML } from './utils';
 import { state } from './state';
 import { marked } from 'marked';
 import { calloutExtension } from './guide/callouts';
+import { safeMarkdownExtension } from './utils/safe-markdown';
 
 marked.use({ breaks: true, gfm: true });
+marked.use(safeMarkdownExtension);
 marked.use(calloutExtension);
 
 /**

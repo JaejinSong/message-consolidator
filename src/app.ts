@@ -918,12 +918,12 @@ function renderCommitmentsView(resp: import('./types').CommitmentsResponse): voi
         if (!el) return;
         el.innerHTML = items.map(item => {
             const dl = formatDeadlineDisplay(item);
-            const dlAttr = item.deadline_inferred ? ` title="${I18N_DATA[state.currentLang]?.deadlineInferred ?? 'AI-inferred date'}"` : '';
+            const dlAttr = item.deadline_inferred ? ` title="${escapeHTML(I18N_DATA[state.currentLang]?.deadlineInferred ?? 'AI-inferred date')}"` : '';
             return `<div class="c-task-card c-task-card--commitment">
-                <span class="c-task-card__task">${item.task}</span>
-                ${dl ? `<span class="c-task-card__deadline"${dlAttr}>${dl}</span>` : ''}
-                <span class="c-task-card__meta">${item.source}/${item.room}</span>
-                <span class="c-task-card__days">D+${item.days_open}</span>
+                <span class="c-task-card__task">${escapeHTML(item.task)}</span>
+                ${dl ? `<span class="c-task-card__deadline"${dlAttr}>${escapeHTML(dl)}</span>` : ''}
+                <span class="c-task-card__meta">${escapeHTML(item.source)}/${escapeHTML(item.room)}</span>
+                <span class="c-task-card__days">D+${Number(item.days_open)}</span>
             </div>`;
         }).join('');
     };
@@ -951,12 +951,12 @@ function renderCommitmentsView(resp: import('./types').CommitmentsResponse): voi
 function stalledCardHTML(s: import('./types').StalledItem, kind: 'mine' | 'observed'): string {
     return `<div class="c-task-card c-task-card--stalled c-task-card--stalled-${kind}">
                 <span class="c-task-card__parties">
-                    <span class="c-task-card__party">${s.requester}</span>
+                    <span class="c-task-card__party">${escapeHTML(s.requester)}</span>
                     <span class="c-task-card__arrow">→</span>
-                    <span class="c-task-card__party c-task-card__party--assignee">${s.assignee}</span>
+                    <span class="c-task-card__party c-task-card__party--assignee">${escapeHTML(s.assignee)}</span>
                 </span>
-                <span class="c-task-card__task">${s.task}</span>
-                <span class="c-task-card__days">D+${s.days_stalled}</span>
+                <span class="c-task-card__task">${escapeHTML(s.task)}</span>
+                <span class="c-task-card__days">D+${Number(s.days_stalled)}</span>
             </div>`;
 }
 
