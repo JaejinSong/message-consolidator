@@ -16,13 +16,15 @@ import (
 type slackAdapter struct {
 	// ctx is the scan-scoped context; BuildPayload/Mentions resolve user names
 	// through the Slack API and the ChannelAdapter interface carries no ctx.
-	ctx      context.Context
-	sc       *channels.SlackClient
-	buf      map[string][]types.RawMessage // channelName → msgs
-	rooms    map[string]string             // channelName → channelID
-	chanOf   map[string]string             // messageID → channelID, for AckScanned
-	tracker  *slackHeldTracker
-	consumed bool
+	ctx     context.Context
+	sc      *channels.SlackClient
+	buf     map[string][]types.RawMessage // channelName → msgs
+	rooms   map[string]string             // channelName → channelID
+	chanOf  map[string]string             // messageID → channelID, for AckScanned
+	tracker *slackHeldTracker
+	// retryPrefix separates the thread sweeper's retries from the live channel scan's.
+	retryPrefix string
+	consumed    bool
 }
 
 func newSlackAdapter(ctx context.Context, sc *channels.SlackClient, byChannel map[string][]types.RawMessage, tracker *slackHeldTracker) *slackAdapter {
@@ -54,6 +56,9 @@ func (a *slackAdapter) AckScanned(_ context.Context, email string, ids []string,
 		}
 	}
 }
+
+// RetryChannel — a Slack ts is unique only within its channel.
+func (a *slackAdapter) RetryChannel(m types.RawMessage) string { return a.retryPrefix + m.ChannelID }
 
 func (a *slackAdapter) Source() string    { return store.SourceSlack }
 func (a *slackAdapter) LogPrefix() string { return "SLACK" }

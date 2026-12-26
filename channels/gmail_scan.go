@@ -9,6 +9,7 @@ import (
 	"message-consolidator/services"
 	"message-consolidator/store"
 	"message-consolidator/types"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,10 +29,13 @@ func ScanGmail(ctx context.Context, email string, language string, cfg *config.C
 		logger.Warnf("[GMAIL] scan skipped for %s: %v", email, err)
 		return nil
 	}
+	return scanGmailMailbox(ctx, svc, email, language, cfg, gc, filterSvc, onThreadActivity, reminderGuard)
+}
 
+func scanGmailMailbox(ctx context.Context, svc *gmail.Service, email string, language string, cfg *config.Config, gc *ai.AIClient, filterSvc noiseFilter, onThreadActivity func(store.ConsolidatedMessage) bool, reminderGuard ReminderGuard) []store.MessageID {
 	since := getGmailScanTime(email)
 	query := fmt.Sprintf("(in:inbox OR from:me) after:%d", since.Unix())
-	allMsgs, fetchOK := fetchRecentEmails(svc, email, query)
+	allMsgs, fetchOK := fetchRecentEmails(ctx, svc, email, query)
 	if len(allMsgs) == 0 {
 		if fetchOK {
 			markGmailScanSuccess(email)
@@ -81,14 +85,22 @@ func getGmailScanTime(email string) time.Time {
 	return time.Now().Add(-7 * 24 * time.Hour)
 }
 
+const (
+	gmailListPageSize = 500
+	// maxGmailPerScan leaves time to analyze what was fetched inside one scan window.
+	maxGmailPerScan = 97
+)
+
 // fetchRecentEmails lists message IDs matching query. ok=false signals a truncated
 // list (API error mid-pagination) so callers can distinguish "no new mail" from
 // "fetch failed" — an empty-but-failed fetch must not count as a successful scan.
-func fetchRecentEmails(svc *gmail.Service, email, query string) ([]*gmail.Message, bool) {
+// Why no count cap: Gmail lists newest first, so stopping early skips the oldest mail for good;
+// ctx bounds the loop and parseNewEmails bounds the work per cycle.
+func fetchRecentEmails(ctx context.Context, svc *gmail.Service, email, query string) ([]*gmail.Message, bool) {
 	var allMsgs []*gmail.Message
 	pageToken := ""
 	for {
-		res, err := svc.Users.Messages.List("me").Q(query).PageToken(pageToken).MaxResults(100).Do()
+		res, err := svc.Users.Messages.List("me").Q(query).PageToken(pageToken).MaxResults(gmailListPageSize).Context(ctx).Do()
 		if err != nil {
 			logger.Errorf("[GMAIL] list error for %s: %v", email, err)
 			return allMsgs, false
@@ -98,14 +110,12 @@ func fetchRecentEmails(svc *gmail.Service, email, query string) ([]*gmail.Messag
 			break
 		}
 		pageToken = res.NextPageToken
-		//Why: Implements a fetch limit of 1000 emails to prevent potential infinite loops or excessive memory consumption during initial or deep scans.
-		if len(allMsgs) >= 1000 {
-			break
-		}
 	}
 	return allMsgs, true
 }
 
+// parseNewEmails fetches up to maxGmailPerScan unprocessed messages, oldest first. ok=false means
+// some listed message is still open, so the cursor must hold.
 func parseNewEmails(ctx context.Context, svc *gmail.Service, email string, messages []*gmail.Message, cfg *config.Config) ([]types.RawMessage, map[string]string, map[string]string, int64, bool) {
 	var rawMsgs []types.RawMessage
 	classificationMap := make(map[string]string)
@@ -116,14 +126,22 @@ func parseNewEmails(ctx context.Context, svc *gmail.Service, email string, messa
 	skips := getGmailSkips(cfg)
 	internalDomains := cfg.CompanyDomains
 
-	for _, m := range messages {
+	fetched := 0
+	for _, m := range slices.Backward(messages) {
 		// Why: Gmail's `after:since` is second-precision inclusive, so messages at the
 		// boundary timestamp re-appear every cycle. Skip Gmail Get + header parse +
 		// contact upsert for IDs we've already processed. maxTS is unaffected — those
 		// messages were already counted in a prior scan and UpdateLastScan committed.
-		if processed, _ := store.IsProcessed(ctx, store.GetDB(), email, m.Id); processed {
+		if state := listedState(ctx, email, m.Id); state != gmailNeedsScan {
+			ok = ok && state == gmailDone
 			continue
 		}
+		if fetched == maxGmailPerScan || ctx.Err() != nil {
+			logger.Infof("[GMAIL] backlog of %s continues next cycle (%d fetched, %d listed)", email, fetched, len(messages))
+			ok = false
+			break
+		}
+		fetched++
 		rawMsg, cls, to, ts, err := processSingleEmail(ctx, svc, email, m, skips, internalDomains)
 		if err != nil {
 			logger.Errorf("[GMAIL] get error for %s: %v", m.Id, err)
@@ -144,22 +162,13 @@ func parseNewEmails(ctx context.Context, svc *gmail.Service, email string, messa
 	return rawMsgs, classificationMap, toMap, maxTS, ok
 }
 
-// Why: Extracts the processing of a single email to reduce cognitive load and simplify the main parsing loop.
 func markFilteredEmail(ctx context.Context, email, msgID string) {
 	store.IncrementFilteredCount(email)
-	if err := store.MarkAsProcessed(ctx, store.GetDB(), email, msgID); err != nil {
-		logger.Warnf("[GMAIL] markFilteredEmail: MarkAsProcessed failed for %s msgID=%s: %v", email, msgID, err)
-	}
-}
-
-func markProcessedEmail(ctx context.Context, email, msgID string) {
-	if err := store.MarkAsProcessed(ctx, store.GetDB(), email, msgID); err != nil {
-		logger.Warnf("[GMAIL] markProcessedEmail: MarkAsProcessed failed for %s msgID=%s: %v", email, msgID, err)
-	}
+	markGmailHandled(ctx, email, msgID)
 }
 
 func processSingleEmail(ctx context.Context, svc *gmail.Service, email string, m *gmail.Message, skips []string, internalDomains []string) (*types.RawMessage, string, string, int64, error) {
-	fullMsg, err := svc.Users.Messages.Get("me", m.Id).Format("full").Do()
+	fullMsg, err := svc.Users.Messages.Get("me", m.Id).Format("full").Context(ctx).Do()
 	if err != nil {
 		return nil, "", "", 0, err
 	}
@@ -187,14 +196,14 @@ func processSingleEmail(ctx context.Context, svc *gmail.Service, email string, m
 		return nil, "", "", ts, nil
 	}
 	if isSkipSender(fromHeader, skips) {
-		markProcessedEmail(ctx, email, m.Id)
+		markGmailHandled(ctx, email, m.Id)
 		return nil, "", "", ts, nil
 	}
 
 	isFromMe, isDirect, isCc, isBcc, isDelTo := checkRecipientStatus(email, fromHeader, toHeader, ccHeader, bccHeader, deliveredTo)
 	if !isFromMe && !isDirect && !isCc && !isBcc && !isDelTo {
 		if !hasLabel(fullMsg.LabelIds, "INBOX") {
-			markProcessedEmail(ctx, email, m.Id)
+			markGmailHandled(ctx, email, m.Id)
 			return nil, "", "", ts, nil
 		}
 		// Why: User not in any header but message is in inbox — delivered via mailing list
@@ -210,7 +219,7 @@ func processSingleEmail(ctx context.Context, svc *gmail.Service, email string, m
 	classification := classifyGmail(isFromMe, isDirect)
 	cleanBody := cleanEmailBody(extractBody(fullMsg.Payload))
 	if cleanBody == "" {
-		markProcessedEmail(ctx, email, m.Id)
+		markGmailHandled(ctx, email, m.Id)
 		return nil, "", "", ts, nil
 	}
 
@@ -302,9 +311,7 @@ func deduplicateEnvelopes(ctx context.Context, email string, rawMsgs []types.Raw
 			seen[key] = len(result)
 			result = append(result, m)
 		} else {
-			if err := store.MarkAsProcessed(ctx, store.GetDB(), email, m.ID); err != nil {
-				logger.Warnf("[GMAIL] deduplicateEnvelopes: MarkAsProcessed failed for %s msgID=%s: %v", email, m.ID, err)
-			}
+			markGmailHandled(ctx, email, m.ID)
 		}
 	}
 	return result
@@ -363,31 +370,16 @@ func processBatch(ctx context.Context, gc *ai.AIClient, filterSvc noiseFilter, e
 		return nil, false
 	}
 
-	// Why: AI cost is sunk once Analyze returns, so mark every batch member processed
-	// regardless of HandleTaskState outcome. Without this, `messages.source_ts` is
-	// stored with a "gmail-" prefix while IsProcessed checks raw m.ID — mismatch
-	// leaves processBatch-routed messages eligible for re-extraction every cycle,
-	// burning prompt tokens with no new state to find.
-	for _, m := range filteredMsgs {
-		_ = store.MarkAsProcessed(ctx, store.GetDB(), email, m.ID)
-	}
-
 	routed := processExtractedItems(ctx, email, user, aliases, items, classificationMap, toMap, msgMap)
-	created := map[string]bool{}
-	guarded := withReminderGuard(reminderGuard, services.HandleTaskState)
-	track := func(ctx context.Context, q store.Querier, email string, item store.TodoItem, msg store.ConsolidatedMessage) (store.MessageID, error) {
-		id, err := guarded(ctx, q, email, item, msg)
-		if id > 0 {
-			created[msg.SourceTS] = true
-		}
-		return id, err
-	}
-	ids := routeExtractedItems(ctx, email, routed, track)
-	linkGmailFilterOutcomes(ctx, email, filteredMsgs, created)
-	return ids, true
+	res := routeExtractedItems(ctx, email, routed, withReminderGuard(reminderGuard, services.HandleTaskState))
+	// Why: marks go by raw m.ID because messages.source_ts carries a "gmail-" prefix that IsProcessed
+	// never matches; they follow routing so a failed write keeps its message retryable.
+	handled, ok := settleGmailBatch(ctx, email, filteredMsgs, res.failed)
+	linkGmailFilterOutcomes(ctx, email, handled, res.created)
+	return res.newIDs, ok
 }
 
-// linkGmailFilterOutcomes closes the filter feedback loop for every passed message of a batch.
+// linkGmailFilterOutcomes closes the filter feedback loop for every finished message of a batch.
 func linkGmailFilterOutcomes(ctx context.Context, email string, msgs []types.RawMessage, created map[string]bool) {
 	for _, m := range msgs {
 		ts := "gmail-" + m.ID
@@ -415,17 +407,6 @@ func withReminderGuard(guard ReminderGuard, route taskStateRouter) taskStateRout
 	}
 }
 
-// routeExtractedItems dispatches each guarded item/message pair to route in order.
-func routeExtractedItems(ctx context.Context, email string, routed []routedExtractedItem, route taskStateRouter) []store.MessageID {
-	var newIDs []store.MessageID
-	for _, entry := range routed {
-		if id, _ := route(ctx, store.GetDB(), email, entry.Item, entry.Msg); id > 0 {
-			newIDs = append(newIDs, id)
-		}
-	}
-	return newIDs
-}
-
 // noiseFilter is the consumer-side contract for the AI noise gate.
 // Why: defined here (channels) instead of accepting a concrete filter so unit tests
 // can inject a fake and the LLM and Clef filters stay swappable.
@@ -444,6 +425,11 @@ type noiseFilter interface {
 func filterGmailBatch(ctx context.Context, email string, batch []types.RawMessage, filterSvc noiseFilter, classificationMap map[string]string, onThreadActivity func(store.ConsolidatedMessage) bool) []types.RawMessage {
 	var result []types.RawMessage
 	for _, m := range batch {
+		// Why: a message whose write failed was already judged actionable; a second verdict could drop it.
+		if gmailRetryLedger.HasFailed(gmailRetryKey(email, m.ID)) {
+			result = append(result, m)
+			continue
+		}
 		isNoise, err := filterSvc.IsNoise(ctx, ai.FilterInput{
 			Email:      email,
 			Source:     store.SourceGmail,
@@ -456,7 +442,7 @@ func filterGmailBatch(ctx context.Context, email string, batch []types.RawMessag
 			logger.Warnf("[GMAIL] noise filter failed for %s (msg %s), keeping message: %v", email, m.ID, err)
 		}
 		if err == nil && isNoise {
-			_ = store.MarkAsProcessed(ctx, store.GetDB(), email, m.ID)
+			markGmailHandled(ctx, email, m.ID)
 			continue
 		}
 		if handleThreadActivity(ctx, email, m, classificationMap, onThreadActivity) {
@@ -495,7 +481,7 @@ func handleThreadActivity(ctx context.Context, email string, m types.RawMessage,
 	if !onThreadActivity(cm) {
 		return false
 	}
-	_ = store.MarkAsProcessed(ctx, store.GetDB(), email, m.ID)
+	markGmailHandled(ctx, email, m.ID)
 	// Why: this message skips processBatch, so its filter_scores pass row would stay unlinked; thread activity is task-related.
 	services.LinkFilterOutcome(ctx, email, store.SourceGmail, "", "gmail-"+m.ID, true)
 	return true

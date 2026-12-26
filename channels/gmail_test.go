@@ -208,7 +208,7 @@ func TestRouteExtractedItems_DispatchesGuardedItem(t *testing.T) {
 				return store.MessageID(1), nil
 			}
 
-			ids := routeExtractedItems(t.Context(), user.Email, routed, fakeRoute)
+			ids := routeExtractedItems(t.Context(), user.Email, routed, fakeRoute).newIDs
 
 			if routeCalled != tt.wantRouteCall {
 				t.Fatalf("route called = %v, want %v", routeCalled, tt.wantRouteCall)

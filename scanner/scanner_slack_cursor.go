@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"fmt"
+	"message-consolidator/internal/ingestretry"
 	"message-consolidator/logger"
 	"message-consolidator/store"
 	"sync"
@@ -68,6 +69,13 @@ func (t *slackHeldTracker) hasHeld(email string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.held[email]) > 0
+}
+
+// slackThreadRetryPrefix scopes the thread sweeper's entries in retryLedger.
+const slackThreadRetryPrefix = "thread:"
+
+func slackRetryKey(email, channel, msgID string) ingestretry.Key {
+	return ingestretry.Key{Email: email, Source: store.SourceSlack, Channel: channel, MessageID: msgID}
 }
 
 // applySlackScanResults commits newTS to store.UpdateLastScan, withholding any
