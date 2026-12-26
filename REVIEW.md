@@ -362,7 +362,14 @@ R1–R6 작업 트리의 스냅샷(`86a10e1`) 위에서 다섯 브랜치를 병�
 
 검증(통합 코드 기준): `go build ./...`, `go vet ./...`, `go test ./...`, `go test -race ./...`, `golangci-lint run`(0건), `tsc --noEmit`, Vitest 42 files / 628 tests, `npm run lint`, `vite build` 모두 통과했습니다.
 
-확인하지 못한 것: 브라우저 동작, 실제 프로세스에 SIGTERM을 보낸 종료, `test.yml`의 GitHub 실행, `-tags regression` 테스트, 운영 Turso 쓰기.
+이후 격리 환경(외부 통신 차단, 빈 로컬 SQLite)에서 브라우저로 화면을 확인하고 실제 SIGTERM 종료(exit 0)를 확인했습니다. 이때 찾은 기존 결함 4건을 테스트와 함께 고쳤습니다.
+
+- AI 키가 없으면 업무 병합이 nil client로 패닉 → 제목 이어붙이기로 대체
+- 학습 목록 API가 빈 결과를 `null`로 반환 → `[]`. 화면은 정상이었고 콘솔에만 오류가 남았습니다.
+- 문장 중간의 `>`가 인용문으로 분리됨 → callout의 `start` 훅 제거
+- `#learningTab` 링크가 0.5초 뒤 받은 업무 탭으로 바뀜 → 해시로 연 탭 유지
+
+확인하지 못한 것: 채널 실연결과 실제 AI 응답, 작업이 진행 중일 때의 종료, `test.yml`의 GitHub 실행, `-tags regression` 테스트, 운영 Turso 쓰기.
 
 `deploy.sh`는 백엔드 컨테이너를 `docker stop -t 60`으로 정상 종료한 뒤 삭제하도록 바꿨습니다. 실제 배포로는 확인하지 않았습니다.
 
