@@ -202,6 +202,8 @@ func fetchAndDispatchThreadGroup(ctx context.Context, sc *channels.SlackClient, 
 	}
 
 	res := scanThreadReplies(replies, minLastTS, rep.LastActivityTS, botID)
+	tracker := newSlackHeldTracker()
+	isHeld := false
 	for _, sub := range group {
 		ident, ok := aliasCache[sub.UserEmail]
 		if !ok || ident.user == nil {
@@ -209,10 +211,30 @@ func fetchAndDispatchThreadGroup(ctx context.Context, sc *channels.SlackClient, 
 		}
 		candidates := collectThreadCandidates(ctx, fetchClient, ident.user, sub, replies, res, ident.effAliases, budget)
 		if len(candidates) > 0 {
-			analyzeSlackBatch(ctx, ident.user, fetchClient, sub.ChannelID, candidates, wg)
+			analyzeSlackBatch(ctx, ident.user, fetchClient, sub.ChannelID, candidates, wg, tracker)
+			isHeld = isHeld || tracker.hasHeld(sub.UserEmail)
 		}
 	}
+	if isHeld {
+		holdThreadCursors(ctx, group)
+		return threadScanResult{}, false
+	}
 	return res, true
+}
+
+const threadCursorRestoreTimeout = 7 * time.Second
+
+// holdThreadCursors puts the group's reply cursors back so the next sweep re-reads the failed replies.
+// Why: SaveLink already moved last_reply_ts onto the reply it was registering before the save failed.
+func holdThreadCursors(ctx context.Context, group []store.SlackThreadMeta) {
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), threadCursorRestoreTimeout)
+	defer cancel()
+	for _, s := range group {
+		logger.Warnf("[SLACK] holding thread cursor for %s/%s (%s): analysis incomplete", s.ChannelID, s.ThreadTS, s.UserEmail)
+		if err := store.TouchSlackThreadTimestamps(restoreCtx, s.ChannelID, s.ThreadTS, s.LastTS, s.LastActivityTS, s.UserEmail); err != nil {
+			logger.Errorf("[SLACK] thread cursor restore failed for %s/%s (%s): %v", s.ChannelID, s.ThreadTS, s.UserEmail, err)
+		}
+	}
 }
 
 func processSlackThreadGroup(ctx context.Context, sc *channels.SlackClient, group []store.SlackThreadMeta, botID string, aliasCache map[string]slackThreadIdentity, wg *sync.WaitGroup, budget *threadReplyBudget) {
@@ -277,7 +299,10 @@ func collectThreadCandidates(ctx context.Context, sc *channels.SlackClient, user
 		if m.BotID != "" || m.SubType == "bot_message" {
 			continue
 		}
-		dispatchThreadCompletionIfMine(ctx, sc, user, t, m, budget)
+		// Why: a held thread cursor re-reads these replies, and each dispatch may append or resolve.
+		if retryLedger.ClaimDispatch(slackRetryKey(user.Email, slackThreadRetryPrefix+t.ChannelID, m.Timestamp)) {
+			dispatchThreadCompletionIfMine(ctx, sc, user, t, m, budget)
+		}
 		// Architecture Separation: bot/empty pre-filters live in the channels layer.
 		cls := classifyMessage(c, user, effAl, types.RawMessage{Sender: m.User, SenderID: m.User, Text: m.Text})
 		if cls != types.CategoryTask && cls != types.CategoryQuery {

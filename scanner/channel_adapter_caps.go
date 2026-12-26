@@ -39,6 +39,8 @@ type saveLinker interface {
 // group should be retried on a future scan.
 type scanAcker interface {
 	AckScanned(ctx context.Context, email string, ids []string, ok bool)
+	// RetryChannel names the retry domain of m, so equal message ids of two domains stay apart.
+	RetryChannel(m types.RawMessage) string
 }
 
 // resolveTrustSource — optional: an adapter whose adapter.IsFromMe is pinned false

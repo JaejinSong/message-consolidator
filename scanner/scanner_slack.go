@@ -290,7 +290,10 @@ func classifyAndCollect(ctx context.Context, c slack.Channel, sc *channels.Slack
 		if lts != "" && m.ID <= lts {
 			continue
 		}
-		dispatchOutgoingCompletionIfMine(ctx, sc, u, m)
+		// Why: a held cursor re-reads the channel, and a second dispatch would pay for AI and append again.
+		if retryLedger.ClaimDispatch(slackRetryKey(u.Email, c.ID, m.ID)) {
+			dispatchOutgoingCompletionIfMine(ctx, sc, u, m)
+		}
 		cls := classifyMessage(c, &u, userAl[u.Email], m)
 		isCandidate := cls == types.CategoryTask || cls == types.CategoryQuery
 		if isCandidate && (involved == nil || involved[u.Email][slackThreadTS(m)]) {
@@ -397,6 +400,10 @@ func processSlackCandidates(ctx context.Context, users []store.User, sc *channel
 	for email, byChannel := range candidates {
 		user, err := store.GetOrCreateUser(ctx, email, "", "")
 		if err != nil || user == nil {
+			logger.Errorf("[SLACK] user lookup failed for %s, holding %d channel(s): %v", email, len(byChannel), err)
+			for channelID := range byChannel {
+				tracker.hold(email, channelID)
+			}
 			continue
 		}
 		aliases, _ := store.GetUserAliases(ctx, user.ID)
@@ -406,14 +413,15 @@ func processSlackCandidates(ctx context.Context, users []store.User, sc *channel
 }
 
 // analyzeSlackBatch runs one channel's classified candidates through the shared
-// driver — the thread sweeper's entry point into the same pipeline. Why nil tracker:
-// the sweeper does not own scanSlack's per-pass cursor bookkeeping, so there is
-// nothing to withhold on an AckScanned failure here.
-func analyzeSlackBatch(ctx context.Context, user *store.User, sc *channels.SlackClient, channelID string, candidates []types.RawMessage, wg *sync.WaitGroup) {
+// driver — the thread sweeper's entry point into the same pipeline. tracker reports
+// back whether the thread's reply cursor may move past these candidates.
+func analyzeSlackBatch(ctx context.Context, user *store.User, sc *channels.SlackClient, channelID string, candidates []types.RawMessage, wg *sync.WaitGroup, tracker *slackHeldTracker) {
 	if len(candidates) == 0 {
 		return
 	}
 	aliases, _ := store.GetUserAliases(ctx, user.ID)
 	byChannel := map[string][]types.RawMessage{channelID: candidates}
-	scanChannel(ctx, *user, aliases, "Korean", wg, newSlackAdapter(ctx, sc, byChannel, nil))
+	adapter := newSlackAdapter(ctx, sc, byChannel, tracker)
+	adapter.retryPrefix = slackThreadRetryPrefix
+	scanChannel(ctx, *user, aliases, "Korean", wg, adapter)
 }

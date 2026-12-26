@@ -8,6 +8,8 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 
 	"message-consolidator/ai"
 	"message-consolidator/ai/core"
+	"message-consolidator/internal/ingestretry"
 	"message-consolidator/internal/safego"
 	"message-consolidator/logger"
 	"message-consolidator/services"
@@ -61,7 +64,8 @@ func groupOutcome(isNoise bool, enrichErr error, aiErr error, fallbackCount int)
 	return true
 }
 
-// ackGroup reports a group's scan outcome to adapters that implement scanAcker.
+// ackGroup reports a group's scan outcome to adapters that implement scanAcker. ok=true also marks
+// the messages handled, so a cursor held for another group does not process them twice.
 // Why: Telegram/other adapters have no durable log to reconcile against, so the
 // type assertion keeps them unaffected.
 func ackGroup(ctx context.Context, adapter ChannelAdapter, email string, msgs []types.RawMessage, ok bool) {
@@ -70,8 +74,12 @@ func ackGroup(ctx context.Context, adapter ChannelAdapter, email string, msgs []
 		return
 	}
 	ids := make([]string, len(msgs))
+	retry := newGroupRetry(adapter, email)
 	for i, m := range msgs {
 		ids[i] = m.ID
+		if ok {
+			retryLedger.MarkHandled(retry.key(m))
+		}
 	}
 	acker.AckScanned(ctx, email, ids, ok)
 }
@@ -253,68 +261,89 @@ func processChannelGroup(ctx context.Context, user store.User, aliases []string,
 	}
 	prefix := adapter.LogPrefix()
 	source := adapter.Source()
+	retry := newGroupRetry(adapter, user.Email)
+	open := retry.takeOpen(ctx, adapter, group)
+	if len(open) == 0 {
+		return nil
+	}
+	group = retry.analysisGroup(group, open)
 
 	payload, msgMap := adapter.BuildPayload(user, aliases, group)
 
 	// Why: load open tasks before the noise filter so a short counterparty reply
 	// that transitions one of them (reply-to link or completion wording) is never
 	// dropped as group-level noise before extraction ever sees it.
-	tasks, _ := store.GetActiveContextTasks(ctx, store.GetDB(), user.Email, source, groupName)
+	tasks, err := store.GetActiveContextTasks(ctx, store.GetDB(), user.Email, source, groupName)
+	if err != nil {
+		logger.Errorf("[SCAN] %s: open-task lookup failed room=%s: %v", prefix, groupName, err)
+		// Why: without the open tasks the AI re-creates them, so a channel that can retry waits for the DB.
+		if retry.enabled() {
+			ackGroup(ctx, adapter, user.Email, open, false)
+			return nil
+		}
+	}
 	logger.Debugf("[SCAN] %s: found %d active tasks for room %s", prefix, len(tasks), groupName)
 
 	filterIn := newGroupFilterInput(user.Email, source, groupName, payload, group)
-	bypassNoise := len(tasks) > 0 && groupMayTransitionTask(group, tasks)
+	bypassNoise := retry.hasFailed(open) || (len(tasks) > 0 && groupMayTransitionTask(group, tasks))
 	if bypassNoise {
-		logger.Debugf("[SCAN] %s: noise filter bypassed (open-task signal) room=%s", prefix, groupName)
+		logger.Debugf("[SCAN] %s: noise filter bypassed (open-task signal or retry) room=%s", prefix, groupName)
 	} else if isIgnorableChannelNoise(ctx, filterIn, prefix) {
-		ackGroup(ctx, adapter, user.Email, group, groupOutcome(true, nil, nil, 0))
+		ackGroup(ctx, adapter, user.Email, open, groupOutcome(true, nil, nil, 0))
 		return nil
 	}
 
 	enriched, err := adapter.Enrich(roomKey, payload, group[len(group)-1].Timestamp)
 	if err != nil {
 		logger.Errorf("[SCAN] %s: enrichment failed: %v", prefix, err)
-		ackGroup(ctx, adapter, user.Email, group, groupOutcome(false, err, nil, 0))
+		ackGroup(ctx, adapter, user.Email, open, groupOutcome(false, err, nil, 0))
 		return nil
 	}
-	if adapter.Is1To1(roomKey) {
-		enriched.ChatType = "1to1"
-	} else {
-		enriched.ChatType = "group"
-	}
+	enriched.ChatType = chatTypeOf(adapter, roomKey)
 
 	candidates, err := gc.AnalyzeWithContext(ctx, user.Email, *enriched, language, source, groupName, tasks)
 	if err != nil {
 		logger.Errorf("[SCAN] %s: AI analysis error: %v", prefix, err)
 		candidates = buildEnvelopeFallbackCandidates(user, aliases, source, groupName, group, adapter)
 		if len(candidates) == 0 {
-			ackGroup(ctx, adapter, user.Email, group, groupOutcome(false, nil, err, 0))
+			ackGroup(ctx, adapter, user.Email, open, groupOutcome(false, nil, err, 0))
 			return nil
 		}
 		logger.Infof("[SCAN] %s: AI unavailable, envelope fallback produced %d items", prefix, len(candidates))
 	}
 
-	// Why: inject thread context so findMatch can guard against cross-thread merges,
-	// and sender identity so resolve routing can distinguish auto-close (own reply)
-	// from confirm-first (counterparty message).
-	for i := range candidates {
-		if raw, ok := msgMap[candidates[i].SourceTS]; ok {
-			candidates[i].ThreadID = resolveCandidateThreadID(adapter, raw)
-			candidates[i].IsFromMe = resolveCandidateIsFromMe(adapter, raw, user)
-			candidates[i].SenderName = senderRawFor(raw)
-		}
-	}
-
-	items := deps.tasksSvc.ResolveProposals(ctx, user.Email, groupName, candidates, tasks)
+	items := deps.tasksSvc.ResolveProposals(ctx, user.Email, groupName, withSourceContext(candidates, msgMap, user, adapter), tasks)
 	// Why: ack only after tasks are persisted -- acking before processChannelItems
 	// returns would mark the group processed even if a crash/panic loses the tasks
-	// mid-persist, since ackGroup's ok=true is a terminal "never replay again" signal.
-	ids := processChannelItems(ctx, user, aliases, items, msgMap, groupName, adapter.Is1To1(roomKey), wg, adapter)
+	// mid-persist, since an ok=true ack is a terminal "never replay again" signal.
+	ids, failed := processChannelItems(ctx, user, aliases, openItems(items, group, open), msgMap, groupName, adapter.Is1To1(roomKey), wg, adapter)
 	if created, link := groupFilterOutcome(err, len(items), len(ids)); link {
 		services.LinkFilterOutcome(ctx, user.Email, source, groupName, filterIn.SourceTS, created)
 	}
-	ackGroup(ctx, adapter, user.Email, group, groupOutcome(false, nil, err, len(candidates)))
+	retry.settle(ctx, adapter, open, failed)
 	return ids
+}
+
+func chatTypeOf(adapter ChannelAdapter, roomKey string) string {
+	if adapter.Is1To1(roomKey) {
+		return "1to1"
+	}
+	return "group"
+}
+
+// withSourceContext copies each candidate with its source message's thread and sender.
+// Why: findMatch guards against cross-thread merges by thread, and resolve routing tells auto-close
+// (own reply) from confirm-first (counterparty message) by sender.
+func withSourceContext(candidates []store.TodoItem, msgMap map[string]types.RawMessage, user store.User, adapter ChannelAdapter) []store.TodoItem {
+	out := slices.Clone(candidates)
+	for i := range out {
+		if raw, ok := msgMap[out[i].SourceTS]; ok {
+			out[i].ThreadID = resolveCandidateThreadID(adapter, raw)
+			out[i].IsFromMe = resolveCandidateIsFromMe(adapter, raw, user)
+			out[i].SenderName = senderRawFor(raw)
+		}
+	}
+	return out
 }
 
 // Why: an AI failure says nothing about noise, and resolve/update items prove the payload was
@@ -403,8 +432,13 @@ func normalizeTaskKey(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
-func processChannelItems(ctx context.Context, user store.User, aliases []string, items []store.TodoItem, msgMap map[string]types.RawMessage, group string, is1to1 bool, wg *sync.WaitGroup, adapter ChannelAdapter) []store.MessageID {
+// processChannelItems persists a group's items and reports the source_ts of every message with an
+// item that could not be written.
+func processChannelItems(ctx context.Context, user store.User, aliases []string, items []store.TodoItem, msgMap map[string]types.RawMessage, group string, is1to1 bool, wg *sync.WaitGroup, adapter ChannelAdapter) ([]store.MessageID, map[string]bool) {
 	var newIDs []store.MessageID
+	var routed []routedItem
+	failed := make(map[string]bool)
+	retry := newGroupRetry(adapter, user.Email)
 	for _, item := range foldSameMessageNewItems(items) {
 		m, ok := msgMap[item.SourceTS]
 		if !ok {
@@ -414,12 +448,23 @@ func processChannelItems(ctx context.Context, user store.User, aliases []string,
 				adapter.LogPrefix(), item.SourceTS, item.Task)
 			continue
 		}
-		if id := saveChannelItem(ctx, user, aliases, item, m, group, is1to1, adapter); id > 0 {
+		if retry.alreadyRouted(m, item) {
+			logger.Debugf("[SCAN] %s: item already persisted by an earlier pass (source_ts=%s)", adapter.LogPrefix(), m.ID)
+			continue
+		}
+		id, err := saveChannelItem(ctx, user, aliases, item, m, group, is1to1, adapter)
+		if err != nil {
+			failed[m.ID] = true
+			continue
+		}
+		routed = append(routed, routedItem{msg: m, item: item, id: id})
+		if id > 0 {
 			newIDs = append(newIDs, id)
 		}
 	}
+	retry.rememberPartial(routed, failed)
 	triggerAsyncTranslation(ctx, user.Email, newIDs, wg)
-	return newIDs
+	return newIDs, failed
 }
 
 // resolveCandidateIsFromMe — Why: Slack pins adapter.IsFromMe false to preserve
@@ -443,14 +488,16 @@ func resolveCandidateThreadID(adapter ChannelAdapter, raw types.RawMessage) stri
 	return raw.ThreadID
 }
 
-func saveChannelItem(ctx context.Context, user store.User, aliases []string, item store.TodoItem, m types.RawMessage, group string, is1to1 bool, adapter ChannelAdapter) store.MessageID {
+// saveChannelItem returns an error only when a retry could still persist the item; a legitimate
+// drop is id 0 with a nil error.
+func saveChannelItem(ctx context.Context, user store.User, aliases []string, item store.TodoItem, m types.RawMessage, group string, is1to1 bool, adapter ChannelAdapter) (store.MessageID, error) {
 	if adapter.IsFromMe(m, user) && !is1to1 {
 		item.Category = string(types.CategoryTask)
 	}
 	guardedItem, msg, guard, ok := services.GuardAndBuild(ctx, buildChannelTaskParams(ctx, user, aliases, item, m, group, adapter))
 	if !ok {
 		logger.Infof("[SCAN] room=%s: extraction guard dropped item (%s)", group, guard.DropReason)
-		return 0
+		return 0, nil
 	}
 	if len(guard.Demotions) > 0 {
 		logger.Debugf("[SCAN] room=%s: extraction guard demotions: %v", group, guard.Demotions)
@@ -459,15 +506,24 @@ func saveChannelItem(ctx context.Context, user store.User, aliases []string, ite
 	// Why: replay re-queues rows the first pass did not finish; skipping the guard there risks a duplicate task, never a lost one.
 	// Returns 0 so an absorbed reminder is not counted as a new task (translation, newIDs).
 	if deps.completionSvc != nil && !m.IsReplay && deps.completionSvc.IsReminderOfDone(ctx, guardedItem, msg) {
-		return 0
+		return 0, nil
 	}
 
 	parentID := foldCandidateParentID(ctx, user, guardedItem, msg, m, adapter)
-	id, _ := services.HandleTaskState(ctx, nil, user.Email, guardedItem, msg)
+	id, err := services.HandleTaskState(ctx, nil, user.Email, guardedItem, msg)
+	if err != nil {
+		isRetryable := ingestretry.IsPersistFailure(guardedItem, err)
+		logger.Errorf("[SCAN] %s: persist failed user=%s room=%s source_ts=%s state=%s task=%q retryable=%v: %v",
+			adapter.LogPrefix(), user.Email, group, m.ID, guardedItem.State, guardedItem.Task, isRetryable, err)
+		if !isRetryable {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("persist item of message %s: %w", m.ID, err)
+	}
 	if parentID != 0 && id == parentID {
 		reviewFoldedAssignee(ctx, msg, parentID, guardedItem.Assignee)
 	}
-	return id
+	return id, nil
 }
 
 const foldedAssigneeReviewTimeout = 41 * time.Second

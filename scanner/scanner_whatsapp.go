@@ -42,11 +42,19 @@ func (whatsAppAdapter) PopMessages(ctx context.Context, email string) map[string
 	return buffer
 }
 
+const waAckTimeout = 7 * time.Second
+
+// RetryChannel is constant: stanza ids are the key of wa_messages, whatever the chat.
+func (whatsAppAdapter) RetryChannel(types.RawMessage) string { return "" }
+
 // AckScanned reconciles a scanned group's durable wa_messages rows: ok marks them
 // processed so they never replay. !ok is a no-op here -- PopMessages already bumped
 // scan_attempts for these ids, so leaving them alone (rather than double-counting) lets
 // them stay eligible for the next replay pass, up to the retry cap.
 func (whatsAppAdapter) AckScanned(ctx context.Context, email string, ids []string, ok bool) {
+	// Why: tasks saved just before the scan deadline must still be acked, or replay would repeat them.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), waAckTimeout)
+	defer cancel()
 	if !ok {
 		logger.Debugf("[SCAN] WA: scan failed for %d ids, leaving for replay", len(ids))
 		return

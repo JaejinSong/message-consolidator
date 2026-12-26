@@ -49,8 +49,11 @@ func TestSaveChannelItem_ReminderOfDoneGuard(t *testing.T) {
 			item := store.TodoItem{State: "new", Task: "Complete the UpGuard security questionnaire requested by MAP Group Asia", Requester: "UpGuard CyberRisk", Assignee: "Guard User", SourceTS: "ts-new"}
 			raw := types.RawMessage{ID: "ts-new", Sender: "UpGuard CyberRisk", Text: "Friendly reminder to complete the questionnaire", IsReplay: tc.replay, ThreadID: "thread-new"}
 
-			got := saveChannelItem(ctx, *user, nil, item, raw, "room", false, whatsAppAdapter{})
+			got, err := saveChannelItem(ctx, *user, nil, item, raw, "room", false, whatsAppAdapter{})
 
+			if err != nil {
+				t.Fatalf("saveChannelItem: %v", err)
+			}
 			if fake.followupCalls != tc.wantAICalls {
 				t.Errorf("followup AI calls = %d, want %d", fake.followupCalls, tc.wantAICalls)
 			}
