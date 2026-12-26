@@ -146,8 +146,14 @@ export function initMessageGridEvents(gridId: string, handlers: MessageHandlers)
                         try {
                             await handlers.onEditSave(id, patch);
                         } finally {
-                            saveBtn.disabled = false;
-                            card.removeAttribute('data-busy');
+                            const current = [...grid.querySelectorAll<HTMLElement>('.c-message-card')]
+                                .find(element => element.getAttribute('data-id') === id);
+                            if (current) {
+                                const currentSave = current.querySelector<HTMLButtonElement>('[data-action="save-edit"]');
+                                if (currentSave) currentSave.disabled = false;
+                                current.removeAttribute('data-busy');
+                                current.classList.remove('c-message-card--editing');
+                            }
                         }
                     }
                     card.classList.remove('c-message-card--editing');
@@ -274,8 +280,53 @@ export function createCardElement(m: Message): string {
  */
 export function updateMessageCard(m: Message): void {
     const html = createCardElement(m);
-    // querySelectorAll returns a static NodeList — safe to swap outerHTML while iterating.
-    document.querySelectorAll(`.c-message-card[data-id="${m.id}"]`).forEach(el => { el.outerHTML = html; });
+    document.querySelectorAll<HTMLElement>(`.c-message-card[data-id="${m.id}"]`).forEach(card => {
+        const details = [...card.querySelectorAll('details')].map(el => el.open);
+        const controls = [...card.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea')];
+        const activeIndex = controls.indexOf(document.activeElement as HTMLInputElement);
+        const active = controls[activeIndex];
+        const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
+            ? [active.selectionStart, active.selectionEnd, active.selectionDirection] as const : undefined;
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        const replacement = template.content.firstElementChild as HTMLElement;
+        const editing = card.classList.contains('c-message-card--editing');
+        replacement.classList.toggle('c-message-card--editing', editing);
+        if (card.dataset.busy === 'true') {
+            replacement.dataset.busy = 'true';
+            const save = replacement.querySelector<HTMLButtonElement>('[data-action="save-edit"]');
+            if (save) save.disabled = true;
+        }
+        replacement.querySelectorAll('details').forEach((el, index) => { el.open = details[index] ?? el.open; });
+        const nextControls = replacement.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea');
+        controls.forEach((control, index) => {
+            const next = nextControls[index];
+            if (!next || !editing || !control.closest('.c-message-card__edit-form')) return;
+            next.value = control.value;
+            if (control instanceof HTMLInputElement && next instanceof HTMLInputElement) next.checked = control.checked;
+        });
+        card.replaceWith(replacement);
+        if (activeIndex >= 0) {
+            const next = nextControls[activeIndex];
+            next?.focus();
+            if (selection && (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement) && selection[0] !== null && selection[1] !== null) {
+                next.setSelectionRange(selection[0], selection[1], selection[2] ?? undefined);
+            }
+        }
+    });
+    updateTaskCounts(state.messages);
+}
+
+function updateTaskCounts(categorized: CategorizedMessages): void {
+    const { inbox = [], delegated = [], reference = [] } = categorized;
+    const updateCount = (id: string, count: number) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = count.toString();
+    };
+    updateCount('receivedCount', getActiveCount(inbox));
+    updateCount('delegatedCount', getActiveCount(delegated));
+    updateCount('referenceCount', getActiveCount(reference));
+    updateCount('allCount', getActiveCount([...inbox, ...delegated, ...reference]));
 }
 
 import { filterByDeadline, TaskTab } from './taskFilter';
@@ -290,15 +341,7 @@ export function renderMessages(categorized: CategorizedMessages): void {
     const reference = categorized.reference || [];
     const allTasks  = [...inbox, ...delegated, ...reference];
 
-    const updateCount = (id: string, count: number) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = count.toString();
-    };
-
-    updateCount('receivedCount',  getActiveCount(inbox));
-    updateCount('delegatedCount', getActiveCount(delegated));
-    updateCount('referenceCount', getActiveCount(reference));
-    updateCount('allCount',       getActiveCount(allTasks));
+    updateTaskCounts(categorized);
 
     const gridsConfig: { tab: TaskTab, gridId: string, messages: Message[] }[] = [
         { tab: 'received',  gridId: 'receivedTasksList',  messages: filterByDeadline(inbox, dlFilter) },
@@ -418,15 +461,7 @@ export function updateTaskNodeStatus(id: number, done: boolean): void {
         }
     });
 
-    const allTasks = [...state.messages.inbox, ...state.messages.delegated, ...state.messages.reference];
-    const updateCount = (id: string, count: number) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = count.toString();
-    };
-    updateCount('receivedCount',  getActiveCount(state.messages.inbox));
-    updateCount('delegatedCount', getActiveCount(state.messages.delegated));
-    updateCount('referenceCount', getActiveCount(state.messages.reference));
-    updateCount('allCount',       getActiveCount(allTasks));
+    updateTaskCounts(state.messages);
 }
 
 /**

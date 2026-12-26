@@ -77,7 +77,9 @@ func forEachUserBundleWith(ctx context.Context, label string, timeout time.Durat
 			defer cancel()
 			defer safego.Recover("scan-" + label)
 			fn(scanCtx, b)
-			store.PersistAllScanMetadata(scanCtx, b.user.Email)
+			if err := store.PersistAllScanMetadata(scanCtx, b.user.Email); err != nil {
+				logger.Warnf("[SCAN] failed to persist scan metadata for %s: %v", b.user.Email, err)
+			}
 			return nil
 		})
 	}

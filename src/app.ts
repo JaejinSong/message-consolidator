@@ -1,6 +1,6 @@
 import '../static/style.css';
 import * as cmtLogic from './logic/commitments';
-import { state, updateLang, updateTheme, updateStats, updateMessages, setTaskSelection, clearTaskSelection, deleteTaskFromState, updateTaskStatusInState, updateSubtaskStateInState, getTaskById, upsertItem } from './state';
+import { state, updateLang, updateTheme, updateStats, updateMessages, setTaskSelection, clearTaskSelection, deleteTaskFromState, updateTaskStatusInState, updateSubtaskStateInState, applyTaskCompletion, getTaskById, upsertItem } from './state';
 import { renderUILanguage } from './renderers/i18n-renderer';
 import { I18N_DATA } from './locales';
 import { api } from './api';
@@ -25,8 +25,6 @@ import {
     bindGlobalClicks,
     bindThemeToggle,
     removeTaskNode,
-    updateTaskNodeStatus,
-    updateSubtaskNodeStatus,
     getVisibleUntranslatedIds,
     updateMessageCard
 } from './renderer';
@@ -48,7 +46,8 @@ import { authService } from './services/authService';
 
 let messageRequestSeq = 0;
 let isFetchingUserProfile = false;
-const pendingSubtaskUpdates = new Set<string>();
+const pendingTaskUpdates = new Set<number>();
+let mutationGeneration = 0;
 const activeTimers: ReturnType<typeof setTimeout>[] = [];
 
 /**
@@ -59,29 +58,35 @@ const activeTimers: ReturnType<typeof setTimeout>[] = [];
 /**
  * Handlers for renderer actions.
  */
+async function setTaskDone(idStr: string, done: boolean): Promise<void> {
+    const id = Number(idStr);
+    const snapshot = getTaskById(id);
+    if (!snapshot || pendingTaskUpdates.has(id)) return;
+    pendingTaskUpdates.add(id);
+    mutationGeneration++;
+    updateTaskStatusInState(id, done);
+    const optimistic = getTaskById(id);
+    if (optimistic) updateMessageCard(optimistic);
+    try {
+        const result = await api.toggleDone(idStr, done);
+        if (result.user) updateStats(result.user);
+        if (result.task) applyTaskCompletion(id, result.task);
+        const task = getTaskById(id);
+        if (task) updateMessageCard(task);
+        if (done) events.emit(EVENTS.TASK_COMPLETED, { id: idStr, result });
+    } catch {
+        showToast(state.currentLang === 'ko' ? '상태 업데이트 실패' : 'Failed to update status', 'error');
+        applyTaskCompletion(id, snapshot);
+        const task = getTaskById(id);
+        if (task) updateMessageCard(task);
+    } finally {
+        pendingTaskUpdates.delete(id);
+        mutationGeneration++;
+    }
+}
+
 const handlers: ServiceHandlers = {
-    onToggleDone: safeAsync(async (idStr: string, done: boolean) => {
-        const id = Number(idStr);
-        const oldTask = getTaskById(id);
-        if (!oldTask) return;
-
-        // 1. Optimistic Update
-        updateTaskStatusInState(id, done);
-        updateTaskNodeStatus(id, done);
-
-        try {
-            const result = await api.toggleDone(idStr, done);
-            if (result && result.user) updateStats(result.user);
-            if (done) {
-                events.emit(EVENTS.TASK_COMPLETED, { id: idStr, result });
-            }
-        } catch {
-            // 2. Rollback on Failure
-            showToast(state.currentLang === 'ko' ? '상태 업데이트 실패' : 'Failed to update status', 'error');
-            updateTaskStatusInState(id, !done);
-            updateTaskNodeStatus(id, !done);
-        }
-    }, { triggerAuthOverlay: true }),
+    onToggleDone: safeAsync(setTaskDone, { triggerAuthOverlay: true }),
 
     onDeleteTask: safeAsync(async (idStr: string) => {
         const id = Number(idStr);
@@ -124,23 +129,7 @@ const handlers: ServiceHandlers = {
             detail: { name }
         }));
     },
-    // Why: confirm-first completion candidate — confirming marks the task done via the
-    // existing endpoint; the banner disappears because it renders only for open tasks.
-    onConfirmCandidate: safeAsync(async (idStr: string) => {
-        const id = Number(idStr);
-        if (!getTaskById(id)) return;
-        updateTaskStatusInState(id, true);
-        updateTaskNodeStatus(id, true);
-        try {
-            const result = await api.toggleDone(idStr, true);
-            if (result && result.user) updateStats(result.user);
-            events.emit(EVENTS.TASK_COMPLETED, { id: idStr, result });
-        } catch {
-            showToast(state.currentLang === 'ko' ? '상태 업데이트 실패' : 'Failed to update status', 'error');
-            updateTaskStatusInState(id, false);
-            updateTaskNodeStatus(id, false);
-        }
-    }, { triggerAuthOverlay: true }),
+    onConfirmCandidate: safeAsync(async (idStr: string) => setTaskDone(idStr, true), { triggerAuthOverlay: true }),
     onDismissCandidate: safeAsync(async (idStr: string) => {
         const id = Number(idStr);
         const task = getTaskById(id);
@@ -241,25 +230,28 @@ const handlers: ServiceHandlers = {
         }
     }, { triggerAuthOverlay: true }),
     onToggleSubtask: safeAsync(async (taskIdStr: string, subtaskIndex: number, done: boolean) => {
-        const taskId = Number(taskIdStr);
-        const previousDone = getTaskById(taskId)?.subtasks?.[subtaskIndex]?.done;
-        const key = `${taskId}:${subtaskIndex}`;
-        if (previousDone === undefined || pendingSubtaskUpdates.has(key)) return;
-
-        pendingSubtaskUpdates.add(key);
-        updateSubtaskStateInState(taskId, subtaskIndex, done);
-        updateSubtaskNodeStatus(taskId, subtaskIndex, done);
-        const optimisticSubtask = getTaskById(taskId)?.subtasks?.[subtaskIndex];
+        const id = Number(taskIdStr);
+        const snapshot = getTaskById(id);
+        if (!snapshot?.subtasks?.[subtaskIndex] || pendingTaskUpdates.has(id)) return;
+        pendingTaskUpdates.add(id);
+        mutationGeneration++;
+        updateSubtaskStateInState(id, subtaskIndex, done);
+        const optimistic = getTaskById(id);
+        if (optimistic) updateMessageCard(optimistic);
         try {
-            await api.toggleSubtask(taskIdStr, subtaskIndex, done);
+            const result = await api.toggleSubtask(taskIdStr, subtaskIndex, done);
+            if (result.user) updateStats(result.user);
+            if (result.task) applyTaskCompletion(id, result.task);
+            const task = getTaskById(id);
+            if (task) updateMessageCard(task);
         } catch {
             showToast(state.currentLang === 'ko' ? '서브태스크 업데이트 실패' : 'Failed to update subtask', 'error');
-            if (getTaskById(taskId)?.subtasks?.[subtaskIndex] !== optimisticSubtask) return;
-            updateSubtaskStateInState(taskId, subtaskIndex, previousDone);
-            const task = getTaskById(taskId);
+            applyTaskCompletion(id, snapshot);
+            const task = getTaskById(id);
             if (task) updateMessageCard(task);
         } finally {
-            pendingSubtaskUpdates.delete(key);
+            pendingTaskUpdates.delete(id);
+            mutationGeneration++;
         }
     }, { triggerAuthOverlay: true })
 };
@@ -287,6 +279,7 @@ const fetchMessages = safeAsync(async (bypassVisibility: boolean = false) => {
     if (!bypassVisibility && (state.isFetchingMessages || document.hidden)) return;
 
     const seq = ++messageRequestSeq;
+    const generation = mutationGeneration;
     const query = state.taskSearchQuery;
     const lang = state.currentLang;
     const useFts = [...query.trim()].length >= 3;
@@ -295,7 +288,7 @@ const fetchMessages = safeAsync(async (bypassVisibility: boolean = false) => {
         const data: CategorizedMessages & { messages?: CategorizedMessages, user?: UserProfile } = useFts
             ? await api.searchActiveMessages(query, lang)
             : await api.fetchMessages(lang);
-        if (seq !== messageRequestSeq) return;
+        if (seq !== messageRequestSeq || generation !== mutationGeneration || pendingTaskUpdates.size > 0) return;
 
         const categorized = data.messages || data;
         if (!useFts && 'user' in data && data.user) updateStats(data.user);

@@ -83,8 +83,8 @@ describe('task search through application events', () => {
         vi.mocked(api.fetchWhatsAppStatus).mockResolvedValue({ status: 'disconnected' });
         vi.mocked(api.fetchTelegramStatus).mockResolvedValue({ status: 'disconnected' });
         vi.mocked(api.fetchLINEStatus).mockResolvedValue({ status: 'disconnected' });
-        vi.mocked(api.toggleDone).mockResolvedValue({});
-        vi.mocked(api.deleteTask).mockResolvedValue({});
+        vi.mocked(api.toggleDone).mockResolvedValue({} as import('./api').TaskCompletionResponse);
+        vi.mocked(api.deleteTask).mockResolvedValue({} as import('./api').TaskCompletionResponse);
         document.dispatchEvent(new Event('DOMContentLoaded'));
         await vi.advanceTimersByTimeAsync(500);
         vi.mocked(api.fetchMessages).mockClear();
@@ -196,14 +196,14 @@ describe('task search through application events', () => {
 
     it.each(['toggle-done', 'toggle-subtask'])('finishes translation after the same task status changes through %s', async action => {
         const translation = deferred<string>();
-        const status = deferred<{ user?: import('./types').UserProfile }>();
+        const status = deferred<import('./api').TaskCompletionResponse>();
         const panel = document.createElement('section');
         panel.className = 'c-tabs__panel active';
         document.getElementById('receivedTasksList')!.before(panel);
         panel.append(document.getElementById('receivedTasksList')!);
         vi.mocked(api.requestTranslation).mockReturnValueOnce(translation.promise);
         vi.mocked(api.toggleDone).mockReturnValueOnce(status.promise);
-        vi.mocked(api.toggleSubtask).mockResolvedValueOnce({});
+        vi.mocked(api.toggleSubtask).mockResolvedValueOnce({} as import('./api').TaskCompletionResponse);
         vi.mocked(api.fetchMessages).mockResolvedValue(messages(task(20, 'Original English', { subtasks: [{ task: 'Subtask', done: false }] })));
         changeLanguage('ko');
         await flush();
@@ -213,7 +213,7 @@ describe('task search through application events', () => {
         expect(getTaskById(20)?.task).toBe('Translated task');
         expect(getTaskById(20)?.is_translating).toBe(false);
         expect(document.getElementById('receivedTasksList')?.textContent).toContain('Translated task');
-        status.resolve({});
+        status.resolve({} as import('./api').TaskCompletionResponse);
         await flush();
     });
 
@@ -340,7 +340,7 @@ describe('task search through application events', () => {
     });
 
     it.each([false, true])('restores the previous subtask value %s and progress after a failed toggle', async previous => {
-        const request = deferred<{}>();
+        const request = deferred<import('./api').TaskCompletionResponse>();
         vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found task', {
             subtasks: [{ task: 'First step', done: previous }, { task: 'Second step', done: false }],
         })));
@@ -360,17 +360,17 @@ describe('task search through application events', () => {
     });
 
     it('ignores duplicate subtask clicks across grids while its save is pending', async () => {
-        const request = deferred<{}>();
+        const request = deferred<import('./api').TaskCompletionResponse>();
         vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found task', {
             subtasks: [{ task: 'First step', done: false }],
         })));
         await search('Found');
-        vi.mocked(api.toggleSubtask).mockReturnValueOnce(request.promise).mockResolvedValue({});
+        vi.mocked(api.toggleSubtask).mockReturnValueOnce(request.promise).mockResolvedValue({} as import('./api').TaskCompletionResponse);
         document.querySelector<HTMLElement>('#receivedTasksList [data-action="toggle-subtask"]')!.click();
         document.querySelector<HTMLElement>('#allTasksList [data-action="toggle-subtask"]')!.click();
         expect(api.toggleSubtask).toHaveBeenCalledTimes(1);
         expect(getTaskById(20)?.subtasks?.[0].done).toBe(true);
-        request.resolve({});
+        request.resolve({} as import('./api').TaskCompletionResponse);
         await flush();
         document.querySelector<HTMLElement>('#receivedTasksList [data-action="toggle-subtask"]')!.click();
         await flush();
@@ -378,21 +378,144 @@ describe('task search through application events', () => {
         expect(getTaskById(20)?.subtasks?.[0].done).toBe(false);
     });
 
-    it('preserves another subtask success when an earlier change fails', async () => {
-        const failed = deferred<{}>();
+    it('rejects another subtask update while an earlier change is pending', async () => {
+        const failed = deferred<import('./api').TaskCompletionResponse>();
         vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found task', {
             subtasks: [{ task: 'First step', done: false }, { task: 'Second step', done: false }],
         })));
         await search('Found');
-        vi.mocked(api.toggleSubtask).mockReturnValueOnce(failed.promise).mockResolvedValueOnce({});
+        vi.mocked(api.toggleSubtask).mockReturnValueOnce(failed.promise).mockResolvedValueOnce({} as import('./api').TaskCompletionResponse);
         document.querySelector<HTMLElement>('#receivedTasksList [data-action="toggle-subtask"][data-index="0"]')!.click();
         document.querySelector<HTMLElement>('#receivedTasksList [data-action="toggle-subtask"][data-index="1"]')!.click();
         await flush();
         failed.reject(new Error('First subtask unavailable'));
         await flush();
-        expect(getTaskById(20)?.subtasks?.map(subtask => subtask.done)).toEqual([false, true]);
-        expect(document.querySelector('#receivedTasksList .c-message-card__subtasks-progress')?.textContent).toBe('(1/2)');
-        expect(document.querySelector('#receivedTasksList [data-index="1"]')?.classList.contains('c-message-card__subtask-item--done')).toBe(true);
+        expect(getTaskById(20)?.subtasks?.map(subtask => subtask.done)).toEqual([false, false]);
+        expect(document.querySelector('#receivedTasksList [data-index="1"]')?.classList.contains('c-message-card__subtask-item--done')).toBe(false);
+        expect(api.toggleSubtask).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['success', 'failure'])('handles candidate confirmation %s and blocks duplicate completion', async outcome => {
+        const request = deferred<import('./api').TaskCompletionResponse>();
+        const candidate = { completion_candidate: { status: 'pending' } };
+        vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found task', { metadata: candidate })));
+        await search('Found');
+        vi.mocked(api.toggleDone).mockReturnValueOnce(request.promise);
+        document.querySelector<HTMLElement>('#receivedTasksList [data-action="confirm-candidate"]')!.click();
+        document.querySelector<HTMLElement>('#allTasksList [data-action="toggle-done"]')!.click();
+        expect(api.toggleDone).toHaveBeenCalledTimes(1);
+        if (outcome === 'success') {
+            vi.mocked(api.searchActiveMessages).mockResolvedValue(messages(task(20, 'Found task', { done: true, completed_at: 'server-time', metadata: {} })));
+            request.resolve({ user: {} as import('./types').UserProfile, task: task(20, 'server', { done: true, completed_at: 'server-time', metadata: {} }) });
+        } else {
+            request.reject(new Error('unavailable'));
+        }
+        await flush();
+        expect(getTaskById(20)?.done).toBe(outcome === 'success');
+        expect(document.querySelector('#receivedTasksList [data-action="confirm-candidate"]') !== null).toBe(outcome === 'failure');
+        if (outcome === 'success') expect(getTaskById(20)?.completed_at).toBe('server-time');
+    });
+
+    it('allows completion requests for different tasks at the same time', async () => {
+        const first = deferred<import('./api').TaskCompletionResponse>();
+        const second = deferred<import('./api').TaskCompletionResponse>();
+        vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found one'), task(21, 'Found two')));
+        await search('Found');
+        vi.mocked(api.toggleDone).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+        document.querySelector<HTMLElement>('#receivedTasksList [data-id="20"] [data-action="toggle-done"]')!.click();
+        document.querySelector<HTMLElement>('#receivedTasksList [data-id="21"] [data-action="toggle-done"]')!.click();
+        expect(api.toggleDone).toHaveBeenCalledTimes(2);
+        first.reject(new Error('first failed'));
+        second.reject(new Error('second failed'));
+        await flush();
+        expect([getTaskById(20)?.done, getTaskById(21)?.done]).toEqual([false, false]);
+    });
+
+    it('keeps translation completed during a failed subtask request', async () => {
+        const translation = deferred<string>();
+        const request = deferred<import('./api').TaskCompletionResponse>();
+        const panel = document.createElement('section');
+        panel.className = 'c-tabs__panel active';
+        document.getElementById('receivedTasksList')!.before(panel);
+        panel.append(document.getElementById('receivedTasksList')!);
+        vi.mocked(api.requestTranslation).mockReturnValueOnce(translation.promise);
+        vi.mocked(api.fetchMessages).mockResolvedValueOnce(messages(task(20, 'Original', { subtasks: [{ task: 'Step', done: false }] })));
+        changeLanguage('ko');
+        await flush();
+        vi.mocked(api.toggleSubtask).mockReturnValueOnce(request.promise);
+        document.querySelector<HTMLElement>('#receivedTasksList [data-action="toggle-subtask"]')!.click();
+        translation.resolve('{"t":"번역","s":["단계"]}');
+        await flush();
+        request.reject(new Error('unavailable'));
+        await flush();
+        expect(getTaskById(20)).toMatchObject({ task: '번역', task_ko: '번역', is_translating: false, subtasks: [{ task: '단계', done: false }] });
+    });
+
+    it('applies automatic parent completion and updates counts without a completion event', async () => {
+        const count = document.createElement('span');
+        count.id = 'receivedCount';
+        document.body.append(count);
+        const subtask = { task: 'Step', done: false };
+        vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found task', { subtasks: [subtask] })));
+        await search('Found');
+        vi.mocked(api.fetchUserProfile).mockClear();
+        vi.mocked(api.toggleSubtask).mockResolvedValueOnce({
+            user: {} as import('./types').UserProfile,
+            task: task(20, 'server', { done: true, completed_at: 'server-time', subtasks: [{ ...subtask, done: true }] }),
+        });
+        document.querySelector<HTMLElement>('#receivedTasksList [data-action="toggle-subtask"]')!.click();
+        await flush();
+        expect(getTaskById(20)).toMatchObject({ done: true, completed_at: 'server-time', subtasks: [{ done: true }] });
+        expect(document.querySelector('#receivedTasksList .c-message-card')?.classList.contains('c-message-card--done')).toBe(true);
+        expect(count.textContent).toBe('0');
+        expect(api.fetchUserProfile).not.toHaveBeenCalled();
+    });
+
+    it('uses the server completion state and restores the original timestamp on failure', async () => {
+        const first = deferred<import('./api').TaskCompletionResponse>();
+        vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found task', { done: true, completed_at: 'original-time' })));
+        await search('Found');
+        vi.mocked(api.toggleDone).mockReturnValueOnce(first.promise);
+        document.querySelector<HTMLButtonElement>('#receivedTasksList [data-action="toggle-done"]')!.click();
+        first.reject(new Error('unavailable'));
+        await flush();
+        expect(getTaskById(20)).toMatchObject({ done: true, completed_at: 'original-time' });
+        vi.mocked(api.toggleDone).mockResolvedValueOnce({ user: {} as import('./types').UserProfile, task: task(20, 'server', { done: false, completed_at: 'server-time', metadata: { server: true } }) });
+        document.querySelector<HTMLButtonElement>('#receivedTasksList [data-action="toggle-done"]')!.click();
+        await flush();
+        expect(getTaskById(20)).toMatchObject({ task: 'Found task', done: false, completed_at: 'server-time', metadata: { server: true } });
+    });
+
+    it('drops a poll started before a completion mutation', async () => {
+        const poll = deferred<CategorizedMessages>();
+        const request = deferred<import('./api').TaskCompletionResponse>();
+        vi.mocked(api.fetchMessages).mockReturnValueOnce(poll.promise).mockResolvedValue(messages(task(1, 'Original task', { done: true })));
+        await vi.advanceTimersByTimeAsync(POLLING_INTERVALS.MESSAGES - 500);
+        vi.mocked(api.toggleDone).mockReturnValueOnce(request.promise);
+        document.querySelector<HTMLButtonElement>('#receivedTasksList [data-action="toggle-done"]')!.click();
+        expect(api.toggleDone).toHaveBeenCalledTimes(1);
+        expect(getTaskById(1)?.done).toBe(true);
+        request.resolve({ user: {} as import('./types').UserProfile, task: task(1, 'server', { done: true }) });
+        await flush();
+        poll.resolve(messages(task(1, 'stale', { done: false })));
+        await flush();
+        expect(getTaskById(1)).toMatchObject({ task: 'Original task', done: true });
+    });
+
+    it('drops a poll started during a mutation even after the mutation finishes', async () => {
+        const poll = deferred<CategorizedMessages>();
+        const request = deferred<import('./api').TaskCompletionResponse>();
+        vi.mocked(api.toggleSubtask).mockReturnValueOnce(request.promise);
+        vi.mocked(api.searchActiveMessages).mockResolvedValueOnce(messages(task(20, 'Found task', { subtasks: [{ task: 'Step', done: false }] })));
+        await search('Found');
+        document.querySelector<HTMLElement>('#receivedTasksList [data-action="toggle-subtask"]')!.click();
+        vi.mocked(api.searchActiveMessages).mockReturnValueOnce(poll.promise);
+        await vi.advanceTimersByTimeAsync(POLLING_INTERVALS.MESSAGES);
+        request.resolve({ user: {} as import('./types').UserProfile, task: task(20, 'server', { done: true, subtasks: [{ task: 'Step', done: true }] }) });
+        await flush();
+        poll.resolve(messages(task(20, 'stale', { done: false })));
+        await flush();
+        expect(getTaskById(20)).toMatchObject({ task: 'Found task', done: true });
     });
 
     it('lets a user query replace an in-flight poll and keeps its lock until the latest request finishes', async () => {

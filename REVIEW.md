@@ -1,12 +1,14 @@
 # 구조 리뷰 및 후속 검증 기록
 
-- 검토일: 2026-10-28 (KST)
+- 검토일: 2026-10-28 (KST), 구현 갱신: 2026-11-03 (KST)
 - 기준 커밋: `d038b08b68d15221f66f1fa048e09a36c0ff4e8a`
-- 상태: **초기 정적 리뷰 완료 / 교차검토 반영 / R1·R2 일부 구현(S1·S2) / R3 부분 구현 / 나머지 미착수**
+- 상태: **R1–R6 구현, R2–R6 독립 리뷰 승인 / 전체 Go race-regression·frontend 검증 통과 / 전체 Go coverage 57.2%**
 - 교차검토: 2026-10-29 (정적 코드 대조, 기준 HEAD `b940e4f`. 이 문서 외 코드는 `d038b08`과 동일)
 - 목적: 이후 상세 리뷰에서 코드 근거, 미확인 사항, 최소 개선 범위를 이어서 확인합니다.
 
 ## 검토 방법과 한계
+
+아래의 초기 “확인한 사실”, 교차검토 정정, 제안 및 체크리스트는 기준 커밋의 2026-10-28/29 당시 진단입니다. 현재 동작과 검증 상태는 각 항목의 2026-11-03 구현 기록과 이 문서 끝의 최신 검증 기록을 기준으로 합니다.
 
 GPT-6 Astra / medium 서브에이전트 2개가 부모의 개선 가설이나 서로의 결과를 전달받지 않고 독립적으로 현재 구조를 검토했습니다. 한 에이전트는 아키텍처 관점으로, 다른 에이전트는 코드 리뷰 관점으로 조사했습니다. 두 결과를 취합한 뒤 subtask 트랜잭션 적용 여부만 추가 확인했습니다.
 
@@ -22,12 +24,12 @@ Serena 심볼·참조와 실제 호출 경로를 근거로 검토했습니다. �
 
 | ID | 초기 우선순위 | 항목 | 독립 리뷰 결과 | 상태 |
 | --- | --- | --- | --- | --- |
-| R1 | 높음 | subtask 변경의 트랜잭션 경계 | 코드 리뷰 발견 후 호출 인수 재확인 | 구현됨(원격 libsql 검증 대기) |
-| R2 | 높음 | commit과 캐시 무효화·갱신의 순서 | 코드 리뷰 발견 | 부분 구현(S5 보류) |
-| R3 | 높음 | 종료 절차의 소유권과 작업 대기 | 아키텍처 리뷰 발견 | 부분 구현(잔여 Open은 구현 기록 참조) |
-| R4 | 중간 | 완료 규칙과 화면 반영 경로 분산 | 두 리뷰 공통 발견 | Open |
-| R5 | 중간 | AI 서비스 중복 조립과 초기화 실패 범위 | 두 리뷰 공통 발견 | Open |
-| R6 | 중간 | 프런트 완료 명령과 렌더링 중복 | 아키텍처 리뷰 발견 | Open |
+| R1 | 높음 | subtask 변경의 트랜잭션 경계 | 코드 리뷰 발견 후 호출 인수 재확인 | 구현·테스트 완료; 운영 Turso 쓰기·실 SDK 운영 검증 대기 |
+| R2 | 높음 | commit과 캐시 무효화·갱신의 순서 | 코드 리뷰 발견 | 구현·commit failure 결정 테스트 완료, Astra 리뷰 승인; 모든 invalidate caller 감사는 Open |
+| R3 | 높음 | 종료 절차의 소유권과 작업 대기 | 아키텍처 리뷰 발견 | 구현·scanner race/build/lint 및 Astra 리뷰 승인; 기존 boot cache refresh는 범위 밖 Open |
+| R4 | 중간 | 완료 규칙과 화면 반영 경로 분산 | 두 리뷰 공통 발견 | 구현 및 리뷰 승인 |
+| R5 | 중간 | AI 서비스 중복 조립과 초기화 실패 범위 | 두 리뷰 공통 발견 | 구현 및 최종 독립 리뷰 승인 |
+| R6 | 중간 | 프런트 완료 명령과 렌더링 중복 | 아키텍처 리뷰 발견 | 구현 및 최종 독립 리뷰 승인; 두 renderer 회귀 RED→GREEN |
 
 ## R1. Subtask 변경의 트랜잭션 경계
 
@@ -62,7 +64,7 @@ Serena 심볼·참조와 실제 호출 경로를 근거로 검토했습니다. �
 ### 후속 검증
 
 - [x] 서로 다른 subtask를 동시에 변경하여 갱신 유실 여부를 확인합니다. (변경 전 첫 반복에서 유실 재현, 변경 후 file DSN 50회 반복 통과)
-- [ ] 부모 완료 SQL 실패 시 부분 저장 여부와 API 반환값을 확인합니다.
+- [x] 부모 완료 SQL 실패 시 부분 저장과 API 반환값을 확인합니다. (parent 실패를 기록한 뒤 subtask 변경 성공; [services/tasks_subtask_service_test.go](services/tasks_subtask_service_test.go), [handlers/handlers_completion_response_test.go](handlers/handlers_completion_response_test.go))
 - [ ] `nil`, `*sql.DB`, `*sql.Tx` 호출자의 의도를 구분합니다.
 - [x] 로컬 SQLite와 libsql(sqld)에서 S2 문장의 동작을 확인합니다. (충돌·재시도 정책은 단일 문장이라 해당 없음, 운영 Turso 쓰기는 미실행)
 
@@ -73,7 +75,8 @@ Serena 심볼·참조와 실제 호출 경로를 근거로 검토했습니다. �
 - 구현 커밋: `790924e`, `4028428`. 트랜잭션 대신 `json_set` 단일 문장과 조건부 부모 완료 문장으로 교체하여 read-modify-write를 제거했습니다(비테스트 코드 순 -19줄). 근거와 비교는 R4의 분할·우선순위 제안을 따릅니다.
 - 동작 변화: 이미 완료된 부모에서 마지막 subtask를 다시 체크해도 `completed_at`을 갱신하지 않습니다. 없는 행·타 사용자·범위 밖 인덱스는 하나의 오류로 합쳐졌습니다.
 - libsql 검증(2026-10-29): (1) 원격 Turso(libsql 3.47.0)에서 SELECT 전용으로 `json_set`+`json('true')`, `json_each`+`IS NOT 1`, `BETWEEN` 경계 식을 확인했습니다(쓰기 없음). (2) 로컬 `sqld`(HTTP, 실제 libsql 드라이버)에서 [store/subtask_libsql_test.go](store/subtask_libsql_test.go)의 5개 시나리오(순차 완료·부분·범위 밖/타 사용자·완료 후 해제·동시 토글 20회)가 통과했습니다. 테스트는 `LIBSQL_TEST_URL` 설정 시에만 실행됩니다. 드라이버는 Go bool을 정수 1/0으로 바인딩하며 `CASE WHEN ?`와 호환됩니다.
-- 미검증: 운영 Turso(원격)에 대한 쓰기 경로 실행과 지연 측정은 하지 않았습니다. sqld는 단일 서버라 원격 HTTP 트랜잭션 격리 차이는 재현하지 못합니다. 부모 완료 실패 정책은 현재 `Warnf` 후 성공 반환을 유지하며 R4 정책 (a)의 결정을 기다립니다.
+- 당시 미검증(2026-10-29): 운영 Turso(원격)에 대한 쓰기 경로 실행과 지연 측정은 하지 않았습니다. sqld는 단일 서버라 원격 HTTP 트랜잭션 격리 차이는 재현하지 못합니다. 당시 부모 완료 실패 정책은 `Warnf` 후 성공 반환이었으며, 아래 2026-11-03 기록에서 재검증했습니다.
+- 2026-11-03 (KST) 상태: parent 규칙은 [services/tasks.go](services/tasks.go)로 이동했고, 기존 `completed_at` 보존·부모 갱신 실패를 기록한 뒤 자식 변경을 성공 처리하는 정책을 유지합니다. file DSN 동시 변경, 로컬 SQLite/libsql HTTP 테스트 근거는 위 기록에 있습니다. 실제 운영 Turso 쓰기와 실 SDK 운영 검증은 실행하지 않았으므로 남은 검증입니다.
 
 ## R2. Commit과 캐시 무효화·갱신의 순서
 
@@ -102,10 +105,9 @@ commit 이전 조회가 이전 DB 상태를 읽어 캐시를 다시 채우거나
 
 ### 후속 검증
 
-- [ ] commit 직전 조회를 끼워 넣어 이전 결과의 캐시 재등록을 재현합니다.
 - [x] refresh의 조회·게시 사이에 무효화를 발생시키는 결정적 테스트를 작성합니다. (`f6d10de`, 테스트 5개)
-- [ ] rollback과 commit 실패 시 캐시 처리 정책을 확인합니다.
-- [ ] 사용자별 캐시 경계와 모든 갱신 경로를 확인합니다.
+- [x] rollback과 commit 실패 시 캐시 처리 정책을 확인합니다. ([services/task_routing_commit_failure_test.go](services/task_routing_commit_failure_test.go)에서 실제 `sql.ErrTxDone`, DB rollback, 캐시 무효화 생략 확인; 기존 generic retry/rollback 테스트와 별도)
+- [ ] 사용자별 캐시 경계 및 모든 갱신 호출처를 완전히 감사합니다. 사용자 분리 테스트는 통과했으나 전체 caller 감사는 미완료입니다.
 
 변경 비용은 중간입니다. Redis나 별도 캐시 서비스 도입은 필요하지 않습니다.
 
@@ -113,7 +115,8 @@ commit 이전 조회가 이전 DB 상태를 읽어 캐시를 다시 채우거나
 
 - 구현 커밋: `f6d10de`. 사용자별 generation 카운터를 `InvalidateCache*`에서 증가시키고, `RefreshCache`·`RefreshArchiveCache`는 조회 전 값을 저장했다가 게시 직전에 비교하여 달라졌으면 게시하지 않습니다(비테스트 코드 +31/-2줄). active와 archive가 카운터를 공유하므로 한쪽 무효화가 다른 쪽 refresh 게시도 버리며, 다음 조회에서 DB를 다시 읽습니다.
 - 운영 코드에 테스트용 `refreshPublishHook`이 남아 있습니다. refresh가 구체 `*sql.DB`를 직접 쓰므로 hook 없이는 조회·게시 사이의 경합을 결정적으로 재현할 수 없습니다.
-- 미해결(S5, 보류): `handleResolve`/`RunInTx` 경로의 commit 전 무효화 창은 그대로이며, generation 검사로 stale 게시는 막지만 commit 이후 재무효화는 하지 않습니다. 롤백·commit 실패 정책과 사용자별 경계 확인도 남아 있습니다.
+- 당시 미해결(S5, 2026-10-29 보류): `handleResolve`/`RunInTx` 경로가 commit 후 재무효화하지 않는 점과 rollback·commit 실패 정책이 남아 있었습니다. 이 상태는 2026-11-03 구현으로 갱신했습니다.
+- 2026-11-03 (KST) 구현 갱신(working tree): package-level `runTaskTx`가 자체 commit을 소유하는 경로는 commit 성공 뒤 해당 사용자 캐시를 무효화합니다. 외부 `*sql.Tx`를 전달받은 경로는 무효화 책임을 호출자에게 둡니다. [services/task_routing_cache_commit_test.go](services/task_routing_cache_commit_test.go)는 사용자 경계와 refresh 중 stale 게시 차단을 검증하지만 generic retry를 검증하지 않습니다. [services/task_routing_commit_failure_test.go](services/task_routing_commit_failure_test.go)는 실제 commit failure(`sql.ErrTxDone`), DB rollback, cache invalidation 생략을 결정적으로 확인합니다. 기존 generic retry/rollback 테스트는 별도 증거입니다. Astra 리뷰 승인. 모든 invalidate caller 감사는 Open입니다.
 
 ## R3. 종료 절차의 소유권과 작업 대기
 
@@ -142,24 +145,23 @@ scanner 완료 채널 또는 명시적인 `Wait`를 상위 호출자에 제공�
 
 ### 후속 검증
 
-- [ ] 진행 중 HTTP 요청과 scanner 작업이 있는 상태에서 종료 순서를 기록합니다.
-- [ ] 최종 flush 이후 쓰기 및 DB close 이후 접근이 없는지 확인합니다.
+- [x] 진행 중 HTTP 요청과 scanner 작업이 있는 종료 순서를 검증합니다. ([main_lifecycle_test.go](main_lifecycle_test.go), [scanner/scanner_lifecycle_test.go](scanner/scanner_lifecycle_test.go), focused race)
+- [x] final flush 앞뒤 작업 join 및 DB close 순서를 확인합니다. (main/channel/Notion lifecycle tests; shutdown phase 오류·timeout 시 후속 flush/DB close 생략)
 - [x] 전체 종료 시간 제한과 강제 종료 정책을 확인합니다. (공유 예산 31초, drain 실패 시 `srv.Close()`)
-- [ ] 외부 클라이언트 disconnect와 작업 취소 간 의존성을 확인합니다.
+- [x] 외부 채널 callback/init/hydration 종료와 작업 취소 순서를 확인합니다. ([channels/lifecycle_shutdown_test.go](channels/lifecycle_shutdown_test.go), [channels/telegram_cleanup_test.go](channels/telegram_cleanup_test.go))
 
 변경 비용은 중간입니다.
 
-### 구현 기록
+### 당시 구현 기록 (2026-10-29)
 
 - 구현: `StartBackgroundScanner`가 비차단이 되어 모든 루프 종료 시 닫히는 `<-chan struct{}`를 반환하고, 내부 30초 타임아웃은 제거했습니다([scanner/scanner.go](scanner/scanner.go)). [main.go](main.go)의 `runShutdown`이 순서를 소유합니다: `cancel()` → HTTP drain(drain 실패 시 `srv.Close()`) → scanner 대기 → 연결 해제·flush(병렬) → `db.Close()`. drain과 scanner 대기는 하나의 예산(`shutdownBudget` 31초)을 공유하고, 예산이 소진돼도 마지막 두 단계는 항상 실행합니다.
 - 순서 편차: 교차검토 제안은 `srv.Shutdown`을 먼저 두었으나, `RunAllScans(ctx)` 클로저처럼 메인 ctx를 쓰는 핸들러가 예산을 모두 소진하면 scanner 대기 시간이 0이 되므로(코드 리뷰 HIGH) `cancel()`을 drain 앞에 두었습니다. 이는 변경 전 동작과 같고 scanner 정리가 drain과 병행됩니다.
 - 테스트: [main_shutdown_test.go](main_shutdown_test.go) 5개(순서, background 대기, 미종료 채널의 예산 만료, drain 오류, cancel 선행), [scanner/scanner_shutdown_test.go](scanner/scanner_shutdown_test.go) 3개. `-race` 통과.
-- Open(미착수, 코드 리뷰 지적):
-  - Slack·completion의 detached goroutine(`WithoutCancel` + 293초)이 scanner `wg` 밖이라 `done`에 포함되지 않습니다.
-  - Telegram `DisconnectAll`이 `runClient` 종료를 기다리지 않고, WhatsApp 이벤트 핸들러(`dbLogger.Receive`, `UpdateUserWAJID`)가 `db.Close()` 이후에도 쓸 수 있습니다.
-  - notion-wa logger의 최종 flush가 `db.Close()`와 경합하고, `HandleManualScan`의 untracked goroutine이 있습니다.
-  - `scanner_shutdown_test.go`는 첫 tick이 panic으로 끝나도 통과하므로 "진행 중 루프를 기다린다"는 동작을 검증하지 못합니다. 루프 목록 주입 구조가 필요합니다.
-  - 전체 종료 시간은 최악 약 31초 + WA 2초 + flush이며 `docker-compose.yml`의 `stop_grace_period: 1m` 안입니다. `flush`에는 타임아웃이 없습니다(기존과 동일).
+- 당시 Open 목록: Slack/completion detached goroutine, Telegram/WhatsApp callback, Notion logger flush, manual scan goroutine 및 scanner 종료 테스트는 아래 2026-11-03 구현에서 lifecycle join과 회귀 테스트로 다뤘습니다. 당시 종료 시간 추정(31초 + WA 2초 + flush)은 현재 단일 31초 예산 동작을 설명하지 않으므로 역사 기록입니다.
+- 2026-11-03 (KST) 구현 갱신(working tree): shutdown은 root 취소/drain → scanner → boot goroutine → 채널 lifecycle → Notion loop → Notion flush → memory flush → DB close 순으로 단일 31초 예산을 사용합니다. scanner는 admission/count를 닫고 manual 및 모든 detached 작업(293초 제한 포함)의 join을 관리합니다. manual API는 주입된 callback 결과에 따라 200 또는 503을 반환합니다. Telegram·WhatsApp은 `Shutdown(ctx)`에서 callback/init/hydration 작업을 기다리며, 로그아웃 세대 cleanup 회귀도 다룹니다. Notion은 생산자 종료/join 후 `Flush(ctx)` 합니다. timeout 또는 phase 오류가 발생하면 이후 flush와 DB close를 건너뜁니다. 이는 부분 종료 때 손실이 없음을 보장하지 않습니다.
+- 검증 근거: [main_lifecycle_test.go](main_lifecycle_test.go), [main_shutdown_test.go](main_shutdown_test.go), [scanner/scanner_lifecycle_test.go](scanner/scanner_lifecycle_test.go), [channels/lifecycle_shutdown_test.go](channels/lifecycle_shutdown_test.go), [channels/telegram_cleanup_test.go](channels/telegram_cleanup_test.go), [services/notion_wa_shutdown_test.go](services/notion_wa_shutdown_test.go). 기존 보류 목록 중 boot `store/db.go` cache refresh는 여전히 미조인 경로로 별도 Open이며 이번 수정의 회귀로 보지 않습니다.
+- scanner metadata 오류를 반환하는 API 변경 뒤 6개 기존 호출처의 오류 처리를 보완했습니다. scanner 전체 `-race`, build, lint와 Astra architecture review가 통과했습니다.
+- 남은 Open은 기존 `store/db.go` boot cache refresh join 누락뿐이며 이번 회차 변경으로 생긴 회귀가 아닙니다.
 
 ## R4. 완료 규칙과 화면 반영 경로 분산
 
@@ -236,12 +238,18 @@ Go bool을 바인딩하면 `1`로 저장되어 `Subtask.Done` 역직렬화가 �
 
 ### 후속 검증
 
-- [ ] 직접 완료, 마지막 subtask 완료, 완료 해제, AI 완료의 전이 표를 작성합니다.
-- [ ] 경로별 학습·통계·캐시·API 응답 차이를 확인합니다.
-- [ ] 마지막 subtask 완료 직후 부모 카드와 통계가 일치하는지 검증합니다.
-- [ ] 규칙 이동 이후 트랜잭션 원자성이 유지되는지 확인합니다.
+- [x] 직접 완료, 마지막 subtask 완료, 완료 해제, AI 완료 전이를 서비스·핸들러 테스트로 확인했습니다.
+- [x] 경로별 학습 정책, cache invalidation, API 응답 차이를 확인했습니다. 자동 subtask 완료 학습 이벤트는 추가하지 않았습니다.
+- [x] 마지막 subtask 완료의 부모 상태와 프런트 완료 필드 반영을 검증했습니다.
+- [x] 규칙 이동 뒤 저장 동작과 실패 정책을 검증했습니다. ([services/tasks_subtask_service_test.go](services/tasks_subtask_service_test.go), [store/subtask_atomic_test.go](store/subtask_atomic_test.go))
 
 변경 비용은 중간입니다. 읽기 전용 호출까지 서비스 wrapper로 일괄 전환하거나 이벤트 버스·CQRS를 도입하지 않습니다.
+
+### 구현 기록 (2026-11-03 KST)
+
+- 구현(working tree): 완료 경로는 `GetMessageByID`의 빈 이메일·캐시·행 소유자 불일치를 fail-closed로 처리합니다. subtask 부모 완료 정책을 `TasksService`로 옮겼고 부모를 자동 재오픈하지 않습니다. 부모 완료 실패 시 로그를 남기면서 child 변경 성공을 유지합니다.
+- 두 완료 endpoint는 `{user, task}`를 반환하고, `task`는 원문을 `StripOriginalText`로 제거하며 `has_original`을 포함합니다. 자동 subtask 완료를 별도 학습 이벤트로 추가하지 않았습니다. store 변경 후 전체 캐시를 무효화합니다.
+- 근거: [handlers/completion_privacy_test.go](handlers/completion_privacy_test.go), [handlers/handlers_completion_response_test.go](handlers/handlers_completion_response_test.go), [services/tasks_completion_test.go](services/tasks_completion_test.go), [services/tasks_subtask_service_test.go](services/tasks_subtask_service_test.go), [store/message_ownership_test.go](store/message_ownership_test.go). 운영 Turso 쓰기는 실행하지 않았습니다.
 
 ## R5. AI 서비스 중복 조립과 초기화 실패 범위
 
@@ -272,12 +280,17 @@ scanner의 AI 초기화 실패는 뒤에 있는 Slack client, reminder, exclusio
 
 ### 후속 검증
 
-- [ ] AI client 생성 실패 시 각 채널·digest·reminder의 활성 상태를 확인합니다.
-- [ ] 두 인스턴스가 동일 설정과 다른 설정을 사용하는 부분을 구분합니다.
-- [ ] 공유 시 사용자 요청 지연과 백그라운드 작업의 경합을 평가합니다.
-- [ ] 부분 초기화·종료 시 자원 소유권을 명확히 합니다.
+- [x] AI client 생성 실패 시 독립 비-AI scanner 초기화가 유지되는지 확인했습니다. ([scanner/scanner_wiring_test.go](scanner/scanner_wiring_test.go))
+- [x] 공통 6-field mapper와 HTTP/scanner 인스턴스 분리를 확인했습니다. ([ai/provider_config.go](ai/provider_config.go))
+- [x] HTTP와 background AI 인스턴스 격리를 유지하는 것으로 결정했습니다. 따라서 공유 인스턴스 contention은 이번 변경 범위가 아닙니다.
+- [x] 부분 초기화와 종료 소유권을 lifecycle 테스트로 확인했습니다. (R3 기록 참조)
 
 실패 범위 수정 비용은 낮음, 조립 책임 통합 비용은 중간입니다. DI 컨테이너나 scanner 전면 재작성은 권고하지 않습니다.
+
+### 구현 기록 (2026-11-03 KST)
+
+- 구현(working tree): AI 초기화 실패가 독립적인 비-AI scanner 초기화를 중단하지 않습니다. `ai.ProviderConfigFromConfig`가 HTTP와 scanner 조립에서 공통 여섯 필드 mapper가 됩니다. HTTP와 scanner의 AI 서비스 인스턴스 및 동시성 격리는 그대로 유지합니다.
+- 검증 근거: [ai/provider_config.go](ai/provider_config.go), [scanner/scanner_wiring_test.go](scanner/scanner_wiring_test.go). 최종 독립 리뷰 승인, unresolved MEDIUM 0.
 
 ## R6. 프런트 완료 명령과 렌더링 중복
 
@@ -313,19 +326,24 @@ scanner의 AI 초기화 실패는 뒤에 있는 Slack client, reminder, exclusio
 
 ### 후속 검증
 
-- [ ] 두 완료 동작의 성공·실패·중복 클릭 흐름을 비교합니다.
-- [ ] 부분 갱신과 새 카드 생성 결과를 완료 배너·마감·정체 표시까지 비교합니다.
-- [ ] 서버 응답 역전과 낙관적 변경 rollback을 검증합니다.
-- [ ] 카드 교체 시 focus·입력·펼침 상태 보존을 확인합니다.
+- [x] 두 완료 동작의 성공·실패·busy 중복 저장 흐름을 비교했습니다.
+- [x] done/후보 완료에서 카드 렌더링과 완료 배너 상태를 검증했습니다.
+- [x] 서버 poll generation 및 낙관적 변경 rollback을 Vitest로 검증했습니다.
+- [x] 카드 갱신의 details/input/focus/selection 보존을 RED→GREEN 테스트와 Chromium mock API로 검증했습니다.
 
 변경 비용은 낮음~중간입니다.
 
-## 다음 상세 리뷰 진행 순서
+### 구현 기록 (2026-11-03 KST)
 
-1. R1·R2의 실패 시나리오를 결정적으로 재현하고 실제 영향 범위를 확정합니다.
-2. R4의 완료 전이 표와 API 반환 계약을 정리합니다. R1·R2를 포함한 최소 변경 범위를 설계합니다.
-3. R3의 종료 의존 관계와 시간 제한을 검증합니다.
-4. R5의 초기화 실패 정책과 인스턴스 격리 의도를 확인합니다.
-5. R6의 기존 renderer 재사용 가능성과 상호작용 상태 보존을 검증합니다.
+- 구현(working tree): 두 완료 액션은 공통 `setTaskDone` 흐름을 사용하고 task ID별 pending guard를 둡니다. 서버 완료 필드를 병합하면서 번역 필드를 보존하고, poll generation 가드로 오래된 응답을 무시합니다. 실패 시 snapshot을 복구합니다. 카드 갱신은 details 열림 상태, 입력값, focus/selection을 보존하고 사이드바 카운트도 동기화합니다.
+- 두 renderer 회귀(비편집 카드의 숨은 edit input에 남은 이전 값 복원이 새 translation을 덮음, busy 저장 중 카드 교체로 PATCH가 중복됨)는 RED→GREEN으로 수정했고 최종 독립 리뷰 승인(unresolved MEDIUM 0)을 받았습니다. draft 복원은 활성 편집 form에만 적용합니다. [src/completion-state.test.ts](src/completion-state.test.ts), [src/app.search.test.ts](src/app.search.test.ts), [src/renderer.test.ts](src/renderer.test.ts)는 focused coverage입니다.
+- 전체 프런트 검증: Vitest 39 files / 588 tests, `tsc`, `npm run lint`, production build 통과. Chromium mock API 6 시나리오 통과; 사용자 원격 데이터와 실제 API는 사용하지 않았습니다. 결과와 캡처는 `/tmp/completion-e2e/results.txt`, `edit-preserved.png` 등에 있습니다.
+- Chromium 시나리오: 일반 완료, 후보 확정 성공/실패, 같은 ID 중복 차단과 다른 ID 병렬 처리, 마지막 subtask 완료의 부모 상태/카운트, 편집 상태 보존. 완료 시각 실패 복구는 초기 상태를 fixture로 설정한 뒤 실제 클릭과 실패 API 응답으로 검증했습니다. 일반 완료 뒤 전체 목록 refetch 시 편집 보존은 브라우저에서 검증하지 않았습니다.
 
-후속 기록에는 각 ID별 재현 결과, 판단 변경, 관련 테스트, 구현 커밋을 남깁니다. 위 체크박스는 아직 수행하지 않은 검증이며, 이 문서 작성으로 개선 작업이 완료된 것은 아닙니다.
+## 2026-11-03 구현 회차 상태
+
+R1–R6 구현은 현재 working tree에 있으며 아직 커밋되지 않았습니다. 따라서 이 회차에는 구현 커밋 hash가 없습니다. R2–R6 최종 독립 리뷰는 승인됐고 미해결 MEDIUM은 0입니다. 기존 2026-10-28/29 분석과 기준 커밋 표기는 과거 진단 기록입니다.
+
+최종 전체 Go 검증 `go test -race -tags regression -coverprofile=/tmp/message-consolidator-coverage-20261103.out ./...`는 exit 0으로 모든 패키지가 통과했습니다. `go tool cover -func`의 전체 statement coverage는 **57.2%**입니다. 이는 기존 전체 코드 coverage이며 80% 기준을 충족했다고 주장하지 않습니다. 이 회차에서는 전체 코드 coverage 확장을 수행하지 않았습니다. `node tests/verify-loading-ui.cjs`도 exit 0입니다. 최종 `golangci-lint run`과 `goimports -l`도 exit 0이며 goimports 출력은 비었습니다. `git diff --check`도 출력 없이 통과했습니다. R2 commit-failure 전용 테스트는 실제 commit error, DB rollback, cache invalidation 생략을 확인했습니다.
+
+별도 Open: 기존 [store/db.go](store/db.go)의 boot cache refresh goroutine은 join되지 않습니다. 현재 회차의 종료 변경으로 새로 생긴 회귀는 아닙니다. 운영 Turso 쓰기 검증과 실 SDK 운영 기능 검증은 수행하지 않았습니다. 2026-11-03 (KST)에는 `deploy.sh all`로 프런트엔드와 백엔드 이미지 `20261103075522`를 배포했습니다. 배포 전 Go·AI 회귀·Vitest 검사와 빌드, 배포 후 HTTPS health 200/OK·정적 자산 200·비인증 API 401을 확인했고, 로컬 빌드와 운영 바이너리 및 HTML의 SHA-256이 일치했습니다. 백엔드 재시작 횟수는 0이며 panic/fatal/SQL scan 오류는 없었습니다. 별도 운영 확인 항목으로 Slack 봇이 어떤 채널에도 가입되지 않았다는 스캔 오류가 기록됐습니다.

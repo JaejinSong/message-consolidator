@@ -125,7 +125,7 @@ func (a *API) HandleMarkDone(w http.ResponseWriter, r *http.Request) {
 		recordUneditedCompletionIfLoaded(r.Context(), email, req.ID)
 	}
 
-	a.respondWithUpdatedUser(w, r, email)
+	a.respondWithUpdatedTask(w, r, email, req.ID)
 }
 
 // HandleDismissCompletionCandidate clears a confirm-first completion candidate the user
@@ -212,13 +212,18 @@ func (a *API) HandleToggleSubtask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := store.UpdateSubtaskStatus(r.Context(), store.GetDB(), email, req.ID, req.SubtaskIndex, req.Done)
+	if a.Tasks == nil {
+		respondError(w, http.StatusServiceUnavailable, "Task service not available")
+		return
+	}
+
+	err := a.Tasks.ToggleSubtask(r.Context(), email, req.ID, req.SubtaskIndex, req.Done)
 	if err != nil {
 		handleAPIError(w, r, err, "[SUBTASK] Update error", "Failed to update subtask")
 		return
 	}
 
-	a.respondWithUpdatedUser(w, r, email)
+	a.respondWithUpdatedTask(w, r, email, req.ID)
 }
 
 func (a *API) HandleGetArchived(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +333,25 @@ func (a *API) respondWithUpdatedUser(w http.ResponseWriter, r *http.Request, ema
 	}{
 		User: user,
 	})
+}
+
+func (a *API) respondWithUpdatedTask(w http.ResponseWriter, r *http.Request, email string, id store.MessageID) {
+	task, err := store.GetMessageByID(r.Context(), store.GetDB(), email, id)
+	if err != nil {
+		handleAPIError(w, r, err, "[TASKS]", "Failed to refresh task")
+		return
+	}
+	user, err := store.GetOrCreateUser(r.Context(), email, "", "")
+	if err != nil {
+		handleAPIError(w, r, err, "[USER]", "Failed to refresh user info")
+		return
+	}
+	tasks := []store.ConsolidatedMessage{task}
+	a.Tasks.StripOriginalText(tasks)
+	respondJSON(w, http.StatusOK, struct {
+		User *store.User               `json:"user"`
+		Task store.ConsolidatedMessage `json:"task"`
+	}{User: user, Task: tasks[0]})
 }
 
 // HandleGetOriginal retrieves the original, un-summarized text for a specific message.

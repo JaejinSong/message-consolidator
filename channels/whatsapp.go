@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"message-consolidator/config"
 	"message-consolidator/internal/safego"
@@ -30,6 +31,10 @@ type WAManager struct {
 	mu            sync.RWMutex
 	container     *sqlstore.Container
 	containerOnce sync.Once
+	closed        bool
+	active        int
+	idle          chan struct{}
+	shutdownDone  chan struct{}
 
 	//Why: Uses callback functions to decouple the WhatsApp manager from specific store or notification logic, improving testability.
 	FetchUserWAJID func(email string) (string, error)
@@ -80,7 +85,71 @@ func (m *WAManager) initContainer(cfg *config.Config) {
 	})
 }
 
+func (m *WAManager) beginWork() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false
+	}
+	m.active++
+	return true
+}
+
+func (m *WAManager) endWork() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.active--
+	if m.closed && m.active == 0 {
+		close(m.idle)
+	}
+}
+
+func (m *WAManager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	if !m.closed {
+		m.closed = true
+		m.idle = make(chan struct{})
+		m.shutdownDone = make(chan struct{})
+		if m.active == 0 {
+			close(m.idle)
+		}
+		go m.finishShutdown()
+	}
+	done := m.shutdownDone
+	m.mu.Unlock()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *WAManager) finishShutdown() {
+	<-m.idle
+	m.mu.Lock()
+	clients := make([]*whatsmeow.Client, 0, len(m.clients))
+	for _, client := range m.clients {
+		clients = append(clients, client)
+	}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, client := range clients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			client.Disconnect()
+		}()
+	}
+	wg.Wait()
+	close(m.shutdownDone)
+}
+
 func (m *WAManager) InitWhatsApp(email string, cfg *config.Config) {
+	if !m.beginWork() {
+		return
+	}
+	defer m.endWork()
 	m.mu.Lock()
 	if _, ok := m.clients[email]; ok {
 		m.mu.Unlock()
@@ -120,6 +189,10 @@ func (m *WAManager) InitWhatsApp(email string, cfg *config.Config) {
 	client := whatsmeow.NewClient(device, clientLog)
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	m.clients[email] = client
 	m.mu.Unlock()
 
@@ -144,6 +217,10 @@ func (m *WAManager) InitWhatsApp(email string, cfg *config.Config) {
 }
 
 func (m *WAManager) GetQR(ctx context.Context, email string) (string, error) {
+	if !m.beginWork() {
+		return "", errors.New("whatsapp manager is shut down")
+	}
+	defer m.endWork()
 	m.mu.RLock()
 	client, ok1 := m.clients[email]
 	m.mu.RUnlock()
@@ -232,6 +309,10 @@ func (m *WAManager) GetStatus(email string) string {
 }
 
 func (m *WAManager) LogoutWhatsApp(ctx context.Context, email string) error {
+	if !m.beginWork() {
+		return errors.New("whatsapp manager is shut down")
+	}
+	defer m.endWork()
 	m.mu.Lock()
 	client, ok := m.clients[email]
 	m.mu.Unlock()

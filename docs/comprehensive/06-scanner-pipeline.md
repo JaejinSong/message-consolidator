@@ -335,7 +335,7 @@ DO UPDATE SET last_ts = EXCLUDED.last_ts;
 
 **Flush 타이밍**: `PersistAllScanMetadata`는 각 채널 스캔 완료 직후 호출됩니다. 프로세스 비정상 종료 시 마지막 flush 이전 메시지는 재처리되지만, upsert 시맨틱과 `inFlightMessages` 가드로 실제 중복 저장은 방지됩니다.
 
-**Graceful shutdown**: `StartBackgroundScanner`는 비차단이며 `ctx.Done()` 이후 `wg.Wait()`가 끝나면 닫히는 `<-chan struct{}`를 반환합니다. 대기 한도는 `main`의 `runShutdown`이 소유하며(HTTP drain과 공유하는 31초 예산), 이 window 안에 in-flight AI 호출(15–20초)과 `PersistAllScanMetadata`가 완료됩니다. 예산이 만료되면 경고 후 종료가 계속됩니다. `wg` 밖의 detached goroutine은 대기 대상이 아닙니다([REVIEW.md](../../REVIEW.md) R3).
+**Graceful shutdown (2026-11-03)**: `StartBackgroundScanner`는 admission 종료 뒤 루프 수와 등록된 manual/detached 작업을 join하고 done을 닫습니다. 분리 실행 scan 작업에는 293초 상한이 있으며, scanner와 main이 소유한 boot 작업, 채널 lifecycle, Notion loop도 상위 종료 sequence에서 join됩니다. 전체 종료 phase는 31초 예산을 공유하며 timeout이나 phase 오류가 나면 뒤의 flush와 DB close를 건너뜁니다. 이후 강제 프로세스 종료까지 데이터 무손실을 보장하지 않습니다. Manual scan API에는 callback을 주입하며 성공 시 200, 미설정·실패 시 503을 반환합니다. 기존 `store/db.go` boot cache refresh는 여전히 join되지 않는 별도 Open 항목입니다([REVIEW.md](../../REVIEW.md) R3).
 
 ---
 

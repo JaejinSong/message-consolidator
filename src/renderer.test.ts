@@ -594,6 +594,37 @@ describe('renderer.js - updateMessageCard', () => {
         });
     });
 
+    it('preserves each copy’s edit values, details and focused selection', () => {
+        const msg = makeMsg({ id: 42, task: 'Original', subtasks: [{ task: 'Step', done: false }] });
+        renderer.updateMessageCard(msg);
+        const cards = [...document.querySelectorAll<HTMLElement>('.c-message-card[data-id="42"]')];
+        const inputs = cards.map(card => card.querySelector<HTMLInputElement>('.c-message-card__edit-form input')!);
+        cards.forEach(card => card.classList.add('c-message-card--editing'));
+        inputs[0].value = 'first draft';
+        inputs[1].value = 'second draft';
+        const details = cards.map(card => card.querySelector<HTMLDetailsElement>('details')!);
+        details[0].open = true;
+        details[1].open = false;
+        inputs[1].focus();
+        inputs[1].setSelectionRange(1, 5);
+        renderer.updateMessageCard({ ...msg, done: true });
+        const next = [...document.querySelectorAll<HTMLElement>('.c-message-card[data-id="42"]')];
+        const nextInputs = next.map(card => card.querySelector<HTMLInputElement>('.c-message-card__edit-form input')!);
+        expect(nextInputs.map(input => input.value)).toEqual(['first draft', 'second draft']);
+        expect(next.map(card => card.querySelector('details')?.open)).toEqual([true, false]);
+        expect(next.every(card => card.classList.contains('c-message-card--editing'))).toBe(true);
+        expect(document.activeElement).toBe(nextInputs[1]);
+        expect([nextInputs[1].selectionStart, nextInputs[1].selectionEnd]).toEqual([1, 5]);
+    });
+
+    it('uses the translated value in a form that was not being edited', () => {
+        renderer.updateMessageCard(makeMsg({ id: 42, task: 'Original' }));
+        renderer.updateMessageCard(makeMsg({ id: 42, task: '번역' }));
+        const form = document.querySelector<HTMLElement>('.c-message-card__edit-form')!;
+        expect(form.dataset.originalTask).toBe('번역');
+        expect(form.querySelector<HTMLInputElement>('[data-field="task"]')!.value).toBe('번역');
+    });
+
     it('does not throw when card is not in the DOM', () => {
         expect(() => renderer.updateMessageCard(makeMsg({ id: 9999, task: 'ghost' }))).not.toThrow();
     });
@@ -683,6 +714,34 @@ describe('renderer.js - initMessageGridEvents', () => {
         await Promise.resolve();
 
         expect(onEditSave).toHaveBeenCalledWith('3', { assignee: 'Bob' });
+    });
+
+    it('keeps a pending save locked across card replacement and unlocks the current card', async () => {
+        document.body.innerHTML = '<div id="saveGrid"><div class="c-message-card" data-id="42"></div></div>';
+        const msg = makeMsg({ id: 42, task: 'Original' });
+        renderer.updateMessageCard(msg);
+        let resolveSave!: () => void;
+        const onEditSave = vi.fn(() => new Promise<void>(resolve => { resolveSave = resolve; }));
+        renderer.initMessageGridEvents('saveGrid', {
+            onToggleDone: vi.fn(), onDeleteTask: vi.fn(), onShowOriginal: vi.fn(), onEditSave,
+        });
+        const card = document.querySelector<HTMLElement>('#saveGrid .c-message-card')!;
+        card.classList.add('c-message-card--editing');
+        card.querySelector<HTMLInputElement>('[data-field="task"]')!.value = 'Draft';
+        card.querySelector<HTMLButtonElement>('[data-action="save-edit"]')!.click();
+        renderer.updateMessageCard({ ...msg, done: true });
+        const current = document.querySelector<HTMLElement>('#saveGrid .c-message-card')!;
+        const save = current.querySelector<HTMLButtonElement>('[data-action="save-edit"]')!;
+        expect(current.dataset.busy).toBe('true');
+        expect(save.disabled).toBe(true);
+        save.click();
+        expect(onEditSave).toHaveBeenCalledTimes(1);
+        resolveSave();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(current.dataset.busy).toBeUndefined();
+        expect(save.disabled).toBe(false);
+        expect(current.classList.contains('c-message-card--editing')).toBe(false);
     });
 
     it('does not call onEditSave at all when nothing in the edit form changed', async () => {

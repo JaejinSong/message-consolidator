@@ -11,27 +11,28 @@ import (
 )
 
 func Init(c *config.Config) {
+	initWithAIClient(c, ai.NewAIClient)
+}
+
+func initWithAIClient(c *config.Config, newAIClient func(ai.ProviderConfig) (*ai.AIClient, error)) {
 	cfg = c
 	deps.roomLockSvc = services.NewRoomLockService()
-	pc := ai.ProviderConfig{
-		DeepSeekAPIKey:           cfg.DeepSeekAPIKey,
-		DeepSeekBaseURL:          cfg.DeepSeekBaseURL,
-		DeepSeekFilterModel:      cfg.DeepSeekFilterModel,
-		DeepSeekAnalysisModel:    cfg.DeepSeekAnalysisModel,
-		DeepSeekTranslationModel: cfg.DeepSeekTranslationModel,
-		DeepSeekReportModel:      cfg.DeepSeekReportModel,
-	}
+	pc := ai.ProviderConfigFromConfig(cfg)
 	if pc.Enabled() {
-		gc, err := ai.NewAIClient(pc)
+		gc, err := newAIClient(pc)
 		if err != nil {
 			logger.Errorf("[SCAN] failed to init AI client: %v", err)
-			return
+			deps.gClient = nil
+			deps.tasksSvc = nil
+			deps.completionSvc = nil
+			deps.filterSvc = nil
+		} else {
+			deps.gClient = gc
+			transSvc := services.NewTranslationService(deps.gClient)
+			deps.tasksSvc = services.NewTasksService(transSvc, deps.gClient)
+			deps.completionSvc = services.NewCompletionService(deps.gClient, &services.DefaultTaskStore{}, deps.tasksSvc, store.GetDB())
+			deps.filterSvc = newNoiseFilter(cfg, deps.gClient)
 		}
-		deps.gClient = gc
-		transSvc := services.NewTranslationService(deps.gClient)
-		deps.tasksSvc = services.NewTasksService(transSvc, deps.gClient)
-		deps.completionSvc = services.NewCompletionService(deps.gClient, &services.DefaultTaskStore{}, deps.tasksSvc, store.GetDB())
-		deps.filterSvc = newNoiseFilter(cfg, deps.gClient)
 	}
 	if cfg.SlackToken != "" {
 		deps.slackClient = channels.NewSlackClient(cfg.SlackToken)

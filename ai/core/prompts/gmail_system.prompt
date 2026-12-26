@@ -1,7 +1,7 @@
 ---
 name: gmail_system
 version: 1.13.0
-deepseekModel: deepseek-v4.1-flash
+deepseekModel: deepseek-v4.1-flash:1214
 deepseekThinking: on
 ---
 [System Instruction]

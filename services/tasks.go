@@ -184,11 +184,27 @@ func (s *TasksService) HandleTaskCompletion(ctx context.Context, email string, t
 		return fmt.Errorf("invalid task id: %d", taskID)
 	}
 	msg, err := store.GetMessageByID(ctx, store.GetDB(), email, taskID)
-	if err == nil && msg.Done && done {
+	if err != nil {
+		return fmt.Errorf("get task for completion: %w", err)
+	}
+	if msg.Done && done {
 		return nil
 	}
 
 	return store.MarkMessageDone(ctx, store.GetDB(), email, taskID, done)
+}
+
+func (s *TasksService) ToggleSubtask(ctx context.Context, email string, id store.MessageID, index int, done bool) error {
+	q := store.GetDB()
+	if err := store.UpdateSubtaskStatus(ctx, q, email, id, index, done); err != nil {
+		return err
+	}
+	if done {
+		if err := store.MarkMessageDoneIfAllSubtasksDone(ctx, q, email, id); err != nil {
+			logger.Errorf("[TASKS] subtask auto-close parent %d: %v", id, err)
+		}
+	}
+	return nil
 }
 
 // ReclassifyUserTasks re-evaluates assignees for a user's tasks based on identities and content.

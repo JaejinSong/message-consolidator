@@ -248,69 +248,64 @@ sequenceDiagram
     participant OS as OS (SIGTERM / SIGINT)
     participant main as main() / runShutdown
     participant cancel as root ctx cancel()
-    participant scanner as scanner loops
+    participant scanner as scanner lifecycle
+    participant boot as channel boot workers
     participant srv as http.Server
-    participant ch as channels
-    participant st as store
+    participant ch as channel clients
+    participant notion as Notion loop
+    participant st as stores / flushes
     participant db as DB conn
     participant whatap as trace.Shutdown()
 
     OS->>main: signal
-    note over main: shutdownBudget (31s) 시작 — drain과 scanner 대기가 공유
+    note over main: 전체 종료 phase가 단일 shutdownBudget (31s)을 공유
 
     main->>cancel: Step 1: cancel() — root ctx 취소
-    note over scanner: ctx.Done() 수신 → loop 종료, done 채널 close
+    note over scanner: admission 닫기, loops/manual/detached 작업 join
     main->>srv: Step 2: drainHTTP(budget) — srv.Shutdown
-    note over srv: ctx 기반 핸들러는 취소되어 함께 정리. 실패 시 srv.Close()
-    main->>scanner: Step 3: backgroundDone 대기 (같은 budget)
-    note over main: 예산 만료 시 Warn 후 계속 진행
+    note over srv: 실패/timeout 시 뒤 phase를 실행하지 않음
+    main->>scanner: Step 3: scanner done 대기
+    main->>boot: Step 4: boot workers join
+    main->>ch: Step 5: Shutdown(ctx), callback/init/hydration join
+    main->>notion: Step 6: producer 종료 및 join
+    main->>notion: Step 7: Flush(ctx)
 
-    par Step 4 (goroutine)
-        main->>ch: DisconnectAllWhatsApp()
-        main->>ch: DisconnectAllTelegram()
-    and Step 4 (goroutine)
-        main->>st: FlushTokenUsage(context.Background())
-        main->>st: FlushAllScanMetadata()
-    end
-    main->>main: wg.Wait() — 연결 해제 + 플러시 완료 대기
-
-    main->>db: Step 5: db.Close()
-    note over db: 예산 소진·drain 오류와 무관하게 Step 4-5는 항상 실행
+    main->>st: Step 8: token usage / scan metadata memory flush
+    main->>db: DB close
+    note over db: phase 오류/timeout이면 flush와 close를 건너뜀
 
     note over whatap: defer trace.Shutdown() — main() 종료 시 자동 실행
 ```
 
 ### 5.2 단계별 WHY
 
-`runShutdown(steps shutdownSteps, budget)`이 순서를 소유합니다. 각 동작은 `shutdownSteps`의 함수 필드로 주입되므로 순서는 외부 클라이언트 없이 테스트됩니다(`main_shutdown_test.go`).
+`runShutdown(steps shutdownSteps, budget)`이 순서를 소유합니다. 각 단계는 주입된 함수로 검증하며 전체 phase가 단일 31초 예산을 공유합니다. phase 오류 또는 timeout은 이후 flush와 DB close를 중단합니다. 이때 강제 프로세스 종료까지 무손실을 보장하지 않습니다.
 
-#### Step 1 — 백그라운드 취소 (`cancelBackground`)
+#### Step 1 — root context 취소 (`cancelBackground`)
 
 **WHY:** `RunAllScans(ctx)` 클로저처럼 root ctx를 쓰는 핸들러와 scanner 루프는 취소되어야 drain과 scanner 정리가 병행됩니다. 취소를 drain 뒤에 두면 긴 핸들러가 예산을 모두 쓰고 scanner 대기 시간이 0이 됩니다.
 
-#### Step 2 — HTTP drain (`drainHTTP`, 예산 공유)
+#### Step 2 — HTTP drain (`drainHTTP`)
 
-**WHY:** `ListenAndServe`를 즉시 종료하면 클라이언트는 응답 없이 커넥션이 끊깁니다. drain이 시간 초과 등으로 실패하면 `drainServer`가 `srv.Close()`로 남은 연결을 끊어 핸들러가 DB와 클라이언트를 계속 쓰지 않게 합니다. 외부 클라이언트와 DB는 이 단계가 끝난 뒤에 정리하므로 진행 중 요청이 해제된 클라이언트를 호출하지 않습니다.
+**WHY:** 요청 유입을 중지하고 진행 중 요청을 정리합니다. `srv.Close()`는 drain 자체가 실패한 단계의 강제 종료 처리입니다. drain 오류나 예산 만료가 발생하면 하위 종료 phase로 넘어가지 않으므로 최종 flush와 DB close가 생략될 수 있습니다.
 
 #### Step 3 — scanner 대기 (`backgroundDone`)
 
-**WHY:** `StartBackgroundScanner`는 비차단이며 모든 루프가 종료되면 닫히는 `<-chan struct{}`를 반환합니다. 진행 중인 AI 호출(15–20초)과 `PersistAllScanMetadata`가 `db.Close()` 이전에 끝나도록 기다립니다. 대기 한도는 Step 2와 같은 budget이며 만료되면 경고만 남기고 진행합니다.
+**WHY:** `StartBackgroundScanner`는 admission을 닫고 등록된 loop, manual scan, detached 작업이 끝난 뒤 완료 채널을 닫습니다. 분리 실행 스캔 작업에는 293초 hard cap이 있으며 main의 31초 총 예산보다 길 수 있습니다. 전체 종료 예산이 먼저 만료되면 join을 끝까지 보장하지 않습니다.
 
-#### Step 4 — 외부 클라이언트 해제와 인메모리 플러시 (병렬)
+#### Steps 4–7 — boot, channels, Notion producer 및 Notion flush
 
-`disconnectClients`는 `DisconnectAllWhatsApp`/`DisconnectAllTelegram`, `flushInMemoryData`는 `FlushTokenUsage(context.Background())`와 `FlushAllScanMetadata`를 호출합니다.
+boot goroutine을 기다린 다음 WhatsApp·Telegram `Shutdown(ctx)`가 lifecycle callback, init, hydration 작업을 join합니다. 이후 Notion loop 생산자를 종료·join하고 `Flush(ctx)`를 호출합니다. `HandleManualScan`은 scanner lifecycle callback을 통해 admission/count에 참여하며, 수락 성공은 200, 미설정·닫힘·실패는 503입니다.
 
-**WHY — 연결 해제:** WhatsApp(whatsmeow)·Telegram(gotd/td) 클라이언트는 장기 WebSocket/MTProto 연결을 유지하므로 ctx 취소만으로 닫히지 않습니다. 병렬 실행으로 총 종료 시간을 줄입니다.
+**WHY:** 종료 전에 callback과 초기화/hydration 생산자를 join해야 flush가 마지막 쓰기를 앞지르지 않습니다. logout generation cleanup도 늦게 끝난 callback이 새 세대 자원을 지우지 않도록 테스트합니다.
 
-**WHY — 토큰 플러시:** `tokenDirtyData` 맵은 AI 호출마다 누적됩니다. 주기적 flush(`FlushTokenUsageIfNeeded`)는 1시간 간격이므로 마지막 flush 이후 최대 1시간 분이 메모리에만 존재합니다. 종료 시 flush하지 않으면 비용 집계·모델별 사용량 리포트가 오염됩니다.
+#### Step 8 — 메모리 flush (`flushInMemoryData`)
 
-**WHY — 스캔 메타데이터 플러시:** `scanCache`는 채널별 마지막 처리 타임스탬프를 메모리에 캐시합니다. 미플러시 상태로 재시작하면 이전에 처리한 메시지를 재처리하여 AI 재추론 비용과 중복 task가 생깁니다.
+토큰 사용량과 스캔 메타데이터를 DB에 반영합니다. root context는 이미 취소됐으므로 flush 함수는 별도 유효 context를 받습니다. 이 phase가 실패하면 DB close는 건너뜁니다.
 
-**WHY — `context.Background()` 사용:** root ctx는 이미 취소된 상태이므로 DB 작업에 전달하면 즉시 실패합니다. 플러시 전용 fresh context를 사용합니다.
+#### Step 9 — DB close (`closeDB`)
 
-#### Step 5 — DB close (마지막, `closeDB`)
-
-**WHY:** 플러시와 HTTP 핸들러, scanner 모두 DB를 사용합니다. 먼저 닫으면 진행 중인 쿼리가 에러를 반환하므로 반드시 **마지막**에 닫습니다.
+**WHY:** 정상 phase 경로에서는 모든 생산자와 flush 뒤에 닫습니다. 앞 단계 오류나 timeout이 있으면 호출하지 않아 DB를 닫지 않은 채 프로세스 종료가 이어질 수 있습니다.
 
 #### defer trace.Shutdown() — 암묵적 마지막 단계
 
@@ -342,20 +337,15 @@ func waitForShutdownSignal() {
 | 단계 | 타임아웃 | 근거 |
 |------|----------|------|
 | Step 1 (cancel) | 즉시 | ctx 취소는 비차단 |
-| Step 2 (HTTP drain) | **31초 (Step 3과 공유)** | 장시간 AI 요청 수용, 무한 대기 방지. 소진 시 `srv.Close()` |
-| Step 3 (scanner 대기) | **같은 31초 예산** | Step 1에서 취소되므로 drain과 병행하여 정리됨. 만료 시 Warn 후 진행 |
-| Step 4 (연결 해제·플러시) | 무제한 (wg.Wait) | 예산과 무관하게 항상 실행. flush에는 타임아웃이 없음 |
-| Step 5 (DB close) | 즉시 | Step 4 이후 실행 |
+| Steps 1–9 | **단일 31초 예산** | 단계별 남은 예산을 전달. timeout/error 시 다음 phase를 중단 |
+| detached scan work | 최대 293초 작업 상한 | 상위 shutdown 예산보다 길 수 있어 전체 join을 보장하지 않음 |
+| flush / DB close | 남은 shutdown 예산 안 | 앞 phase 실패 시 flush와 DB close는 생략 |
 
-전체 종료 시간은 최악 약 31초 + WhatsApp disconnect 대기(최대 2초) + flush이며 `docker-compose.yml`의 `stop_grace_period: 1m` 안에 들어갑니다.
+전체 종료 예산은 31초이며 별도 강제 종료가 더 빨리 일어날 수 있습니다. phase timeout 뒤에는 후속 flush와 DB close가 실행되지 않으므로 데이터 무손실을 보장하지 않습니다.
 
 ### 5.5 알려진 한계 (REVIEW.md R3 Open)
 
-다음 작업은 scanner `wg`·종료 대기 밖에서 실행되어 `db.Close()`와 겹칠 수 있습니다. 실제 유실은 확인하지 않았습니다.
-
-- Slack·completion detached goroutine(`WithoutCancel` + 293초 타임아웃)
-- Telegram `DisconnectAll`(`runClient` 종료 미대기), WhatsApp 이벤트 핸들러
-- notion-wa logger의 최종 flush, `HandleManualScan`의 untracked goroutine
+`store/db.go`의 boot-time cache refresh는 여전히 종료 시 join되지 않는 별도 Open 항목입니다. shutdown phase timeout/error 시 후속 flush 및 DB close가 생략되고, 프로세스가 강제로 종료되면 무손실은 보장되지 않습니다. detached scanner 작업의 개별 상한(293초)은 전체 31초 종료 예산보다 길 수 있습니다.
 
 ---
 

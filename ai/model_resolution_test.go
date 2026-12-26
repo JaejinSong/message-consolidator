@@ -19,21 +19,21 @@ func TestResolveModelThinking(t *testing.T) {
 		spec   modelSpec // fallback when frontmatter omits a value
 		deep   want
 	}{
-		{"chat_system", core.PromptChatSystem, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOn}},
-		{"gmail_system", core.PromptGmailSystem, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOn}},
-		{"notion_system", core.PromptNotionSystem, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOff}},
+		{"chat_system", core.PromptChatSystem, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOn}},
+		{"gmail_system", core.PromptGmailSystem, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOn}},
+		{"notion_system", core.PromptNotionSystem, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOff}},
 		// Why: the report stage runs glm-5.3-flash on the same Ollama-cloud endpoint; the
 		// deepseekModel key selects the model for provider=deepseek, not a DeepSeek-family id.
 		{"report_summary", core.PromptReportSummary, modelSpec{}, want{"glm-5.3-flash", ThinkOn}},
-		{"completion_check", core.PromptCompletionCheck, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOn}},
-		{"followup_check", core.PromptFollowupCheck, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOn}},
-		{"task_merge_summary", core.PromptTaskMergeSummary, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOff}},
-		{"translation_system", core.PromptTranslationSystem, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOff}},
-		{"report_translator", core.PromptReportTranslator, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOff}},
-		{"task_translator", core.PromptTaskTranslator, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOff}},
-		{"batch_translator", core.PromptBatchTranslator, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOff}},
-		{"identity_group_merge", core.PromptIdentityGroupMerge, modelSpec{}, want{"deepseek-v4.1-flash", ThinkOn}},
-		{"lite_filter", core.PromptLiteFilter, modelSpec{model: "", thinking: ThinkDefault}, want{"deepseek-v4.1-flash", ThinkOff}},
+		{"completion_check", core.PromptCompletionCheck, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOn}},
+		{"followup_check", core.PromptFollowupCheck, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOn}},
+		{"task_merge_summary", core.PromptTaskMergeSummary, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOff}},
+		{"translation_system", core.PromptTranslationSystem, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOff}},
+		{"report_translator", core.PromptReportTranslator, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOff}},
+		{"task_translator", core.PromptTaskTranslator, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOff}},
+		{"batch_translator", core.PromptBatchTranslator, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOff}},
+		{"identity_group_merge", core.PromptIdentityGroupMerge, modelSpec{}, want{"deepseek-v4.1-flash:1214", ThinkOn}},
+		{"lite_filter", core.PromptLiteFilter, modelSpec{model: "", thinking: ThinkDefault}, want{"deepseek-v4.1-flash:1214", ThinkOff}},
 	}
 
 	ds := &AIClient{}

@@ -43,6 +43,9 @@ func TestUpdateSubtaskStatus_LibsqlServer(t *testing.T) {
 				t.Fatalf("toggle %d: %v", i, err)
 			}
 		}
+		if err := MarkMessageDoneIfAllSubtasksDone(ctx, conn, email, MessageID(id)); err != nil {
+			t.Fatal(err)
+		}
 		s := readSubtaskRow(t, conn, id)
 		if !s.subtasks[0].Done || !s.subtasks[1].Done {
 			t.Errorf("both subtasks should be done: %s", s.rawJSON)
@@ -85,6 +88,9 @@ func TestUpdateSubtaskStatus_LibsqlServer(t *testing.T) {
 				t.Fatalf("toggle %d: %v", i, err)
 			}
 		}
+		if _, err := conn.ExecContext(ctx, `UPDATE messages SET done = 1 WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
 		if err := UpdateSubtaskStatus(ctx, conn, email, MessageID(id), 0, false); err != nil {
 			t.Fatalf("uncheck: %v", err)
 		}
@@ -112,7 +118,7 @@ func TestUpdateSubtaskStatus_LibsqlServer(t *testing.T) {
 				t.Fatalf("iter %d: toggle errors: %v %v", n, errs[0], errs[1])
 			}
 			s := readSubtaskRow(t, conn, id)
-			if !s.subtasks[0].Done || !s.subtasks[1].Done || s.done != 1 {
+			if !s.subtasks[0].Done || !s.subtasks[1].Done || s.done != 0 {
 				t.Fatalf("iter %d: lost update: %s done=%d", n, s.rawJSON, s.done)
 			}
 		}

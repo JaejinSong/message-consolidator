@@ -19,13 +19,17 @@ const resolvedPrefixMarker = "[Resolved:"
 // runTaskTx wraps a multi-statement task transition in a transaction so partial
 // writes can't leak. If the caller already passes *sql.Tx, the existing tx is
 // reused (caller owns commit/rollback). Nil or *sql.DB ⇒ start a new tx.
-func runTaskTx(ctx context.Context, q store.Querier, fn func(q store.Querier) error) error {
+func runTaskTx(ctx context.Context, q store.Querier, email string, fn func(q store.Querier) error) error {
 	if tx, ok := q.(*sql.Tx); ok {
 		return fn(tx)
 	}
-	return store.RunInTx(ctx, func(tx *sql.Tx) error {
+	if err := store.RunInTx(ctx, func(tx *sql.Tx) error {
 		return fn(tx)
-	})
+	}); err != nil {
+		return fmt.Errorf("run task transaction: %w", err)
+	}
+	store.InvalidateCache(email)
+	return nil
 }
 
 // HandleTaskState routes task operations based on the AI-determined state.
@@ -296,7 +300,7 @@ func handleUpdate(ctx context.Context, q store.Querier, email string, item store
 	}
 
 	var dropped bool
-	err := runTaskTx(ctx, q, func(q store.Querier) error {
+	err := runTaskTx(ctx, q, email, func(q store.Querier) error {
 		existing, err := validateTargetTask(ctx, q, email, id, msg.Room)
 		// Why: RunInTx may re-run this closure after a lock error, so a failed attempt must not leave dropped=true behind.
 		dropped = err == nil && existing == nil
@@ -366,7 +370,7 @@ func handleResolve(ctx context.Context, q store.Querier, email string, item stor
 	id := *item.ID
 	var dropped bool
 
-	err := runTaskTx(ctx, q, func(q store.Querier) error {
+	err := runTaskTx(ctx, q, email, func(q store.Querier) error {
 		existing, err := validateTargetTask(ctx, q, email, id, msg.Room)
 		// Why: RunInTx may re-run this closure after a lock error, so a failed attempt must not leave dropped=true behind.
 		dropped = err == nil && existing == nil
@@ -439,7 +443,7 @@ func handleCancel(ctx context.Context, q store.Querier, email string, item store
 	id := *item.ID
 	var dropped bool
 
-	err := runTaskTx(ctx, q, func(q store.Querier) error {
+	err := runTaskTx(ctx, q, email, func(q store.Querier) error {
 		existing, err := validateTargetTask(ctx, q, email, id, msg.Room)
 		// Why: RunInTx may re-run this closure after a lock error, so a failed attempt must not leave dropped=true behind.
 		dropped = err == nil && existing == nil

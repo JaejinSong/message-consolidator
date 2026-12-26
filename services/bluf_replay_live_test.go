@@ -13,7 +13,7 @@
 //
 //	BLUF_REPLAY_EMAIL=you@example.com \
 //	BLUF_REPLAY_START=2026-09-04 BLUF_REPLAY_END=2026-09-10 \
-//	BLUF_REPLAY_MODELS='deepseek-v4.1-flash:high,glm-5.3:high,minimax-m3:high' \
+//	BLUF_REPLAY_MODELS='deepseek-v4.1-flash:1214:high,glm-5.3:high,minimax-m3:high' \
 //	BLUF_REPLAY_REPEATS=3 \
 //	BLUF_REPLAY_OUT=/tmp/bluf-replay \
 //	go test -tags report_ab ./services/ -run TestBLUFReplay -v -timeout 40m
@@ -82,7 +82,7 @@ func TestBLUFReplay(t *testing.T) {
 	start := envOrDefault("BLUF_REPLAY_START", time.Now().AddDate(0, 0, -6).Format("2006-01-02"))
 	end := envOrDefault("BLUF_REPLAY_END", time.Now().Format("2006-01-02"))
 	outDir := envOrDefault("BLUF_REPLAY_OUT", filepath.Join(os.TempDir(), "bluf-replay"))
-	arms := parseABModels(t, envOrDefault("BLUF_REPLAY_MODELS", "deepseek-v4.1-flash:high,glm-5.3:high,minimax-m3:high"))
+	arms := parseABModels(t, envOrDefault("BLUF_REPLAY_MODELS", "deepseek-v4.1-flash:1214:high,glm-5.3:high,minimax-m3:high"))
 	repeats := blufReplayRepeats(t)
 
 	apiKey := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY"))

@@ -1,6 +1,6 @@
 # 종합 문서 / Comprehensive Documentation
 
-**최종 갱신 / Last Updated:** 2026-05-21
+**최종 갱신 / Last Updated:** 2026-11-03
 **상태 / Status:** SSOT (Single Source of Truth)
 **총 분량 / Total:** 21 챕터 + INDEX
 
@@ -62,6 +62,9 @@ This directory is the **single source of truth** for the `message-consolidator` 
 **한국어:**
 
 - **DI/부트스트랩**: 03 (시퀀스 다이어그램), 10 (shutdown)
+- **완료 상태 / cache ownership**: 04 (cache generation·commit owner), 08 (TasksService 정책), 11 (완료 API 응답), 13 (optimistic update)
+- **종료 lifecycle / shutdown lifecycle**: 03, 06, 10 (31초 예산, join 순서, timeout 시 후속 flush/DB close 생략)
+- **Provider 초기화**: 03, 08 (공통 설정 mapper, HTTP/scanner 인스턴스 격리)
 - **AI 4단계 필터**: 07 (Parser → Noise Filter → Task Extraction → Report)
 - **Prime-Pool 부하 분산**: 06 (5개 prime), 10 (분산 락 결합)
 - **Phantom Type ID 시스템**: 02, 09 (위반 사례)
@@ -75,6 +78,10 @@ This directory is the **single source of truth** for the `message-consolidator` 
 **English:**
 
 Same structure — see chapter cross-references inside each file.
+
+- **Completion/cache ownership**: 04 (cache generation and commit owner), 08 (TasksService policy), 11 (completion API response), 13 (optimistic update)
+- **Shutdown lifecycle**: 03, 06, 10 (31 s budget, joins, skipped flush/DB close on timeout)
+- **Provider initialization**: 03, 08 (shared config mapper, isolated HTTP/scanner instances)
 
 - **Interactive user guide**: [`docs/user-guide/`](../../docs/user-guide/) (getting-started, channels, tasks, reports, faq) — rendered in-app via `src/guide.ts` + `src/guide/`
 

@@ -41,6 +41,7 @@ type tgAuthState struct {
 	codeChan chan string
 	passChan chan string
 	doneChan chan error
+	joined   chan struct{}
 	cancel   context.CancelFunc
 
 	mu     sync.RWMutex
@@ -68,6 +69,8 @@ type TelegramManager struct {
 	chatBuf *ChatBuffer
 	clients map[string]*telegram.Client
 	mu      sync.RWMutex
+	closed  bool
+	running map[*tgAuthState]struct{}
 
 	// groupCache: chatKey ("tg_user_X" / "tg_chat_X" / "tg_channel_X") → display title.
 	// Populated from tg.Entities on every ingest and from MessagesGetDialogs at connect.
@@ -96,6 +99,7 @@ func NewTelegramManager() *TelegramManager {
 		states:             make(map[string]*tgAuthState),
 		chatBuf:            newChatBuffer(),
 		clients:            make(map[string]*telegram.Client),
+		running:            make(map[*tgAuthState]struct{}),
 		FetchUserTgSession: func(email string) ([]byte, error) { return nil, nil },
 		FetchUserTgCreds:   func(email string) (int, string, bool) { return 0, "", false },
 		OnSessionUpdated:   func(email string, data []byte) {},
@@ -393,10 +397,17 @@ func (m *TelegramManager) startClient(email string, creds TelegramCreds, phone s
 		codeChan: make(chan string, 1),
 		passChan: make(chan string, 1),
 		doneChan: make(chan error, 1),
+		joined:   make(chan struct{}),
 		cancel:   cancel,
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		return errors.New("telegram manager is shut down")
+	}
 	m.states[email] = state
+	m.running[state] = struct{}{}
 	m.mu.Unlock()
 
 	storage := &dbSessionStorage{email: email, manager: m}
@@ -407,14 +418,32 @@ func (m *TelegramManager) startClient(email string, creds TelegramCreds, phone s
 	})
 
 	m.mu.Lock()
-	m.clients[email] = client
+	if m.states[email] == state && !m.closed {
+		m.clients[email] = client
+	}
 	m.mu.Unlock()
 
 	go func() {
 		defer safego.Recover("tg-run-client")
+		defer func() {
+			m.mu.Lock()
+			delete(m.running, state)
+			close(state.joined)
+			m.mu.Unlock()
+		}()
 		m.runClient(ctx, email, client, state, restoreOnly)
 	}()
 	return nil
+}
+
+func (m *TelegramManager) cleanupClient(email string, client *telegram.Client, state *tgAuthState) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current := m.states[email]
+	if (current == nil || current == state) && m.clients[email] == client {
+		m.dropBuffer(email)
+		delete(m.clients, email)
+	}
 }
 
 func (m *TelegramManager) runClient(ctx context.Context, email string, client *telegram.Client, state *tgAuthState, restoreOnly bool) {
@@ -422,10 +451,7 @@ func (m *TelegramManager) runClient(ctx context.Context, email string, client *t
 		if state.getStatus() != TGStatusConnected {
 			state.setStatus(TGStatusDisconnected)
 		}
-		m.dropBuffer(email)
-		m.mu.Lock()
-		delete(m.clients, email)
-		m.mu.Unlock()
+		m.cleanupClient(email, client, state)
 	}()
 
 	err := client.Run(ctx, func(ctx context.Context) error {
@@ -446,7 +472,9 @@ func (m *TelegramManager) runClient(ctx context.Context, email string, client *t
 
 		// Hydrate groupCache + contacts from the dialog list so GetGroupName can
 		// resolve titles for dormant chats that haven't pushed a new message yet.
+		hydrated := make(chan struct{})
 		go func() {
+			defer close(hydrated)
 			defer safego.Recover("tg-hydrate-dialogs")
 			m.hydrateDialogs(ctx, client, email)
 		}()
@@ -454,6 +482,7 @@ func (m *TelegramManager) runClient(ctx context.Context, email string, client *t
 		// Block until ctx is cancelled — inbound updates are delivered via the
 		// UpdateDispatcher registered on telegram.Options.UpdateHandler.
 		<-ctx.Done()
+		<-hydrated
 		return nil
 	})
 
@@ -486,6 +515,25 @@ func (m *TelegramManager) ensureAuthorized(ctx context.Context, client *telegram
 
 // DisconnectAllTelegram cancels every tracked client goroutine. Used during shutdown.
 func DisconnectAllTelegram() { DefaultTelegramManager.DisconnectAll() }
+
+func (m *TelegramManager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	m.closed = true
+	states := make([]*tgAuthState, 0, len(m.running))
+	for state := range m.running {
+		states = append(states, state)
+		state.cancel()
+	}
+	m.mu.Unlock()
+	for _, state := range states {
+		select {
+		case <-state.joined:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
 
 func (m *TelegramManager) DisconnectAll() {
 	m.mu.Lock()

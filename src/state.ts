@@ -150,6 +150,20 @@ export const deleteTaskFromState = (id: number): void => {
 /**
  * Why: Updates task completion status in all relevant state collections.
  */
+export const applyTaskCompletion = (id: number, source: Message): void => {
+    const update = (m: Message): Message => {
+        if (m.id !== id) return m;
+        const subtasks = source.subtasks && m.subtasks && source.subtasks.length === m.subtasks.length
+            && source.subtasks.every((subtask, index) => typeof subtask.task === 'string' && typeof subtask.done === 'boolean' && typeof m.subtasks![index]?.task === 'string')
+            ? source.subtasks.map((subtask, index) => ({ ...subtask, task: m.subtasks![index].task }))
+            : source.subtasks;
+        return { ...m, done: source.done, completed_at: source.completed_at, metadata: source.metadata, subtasks };
+    };
+    state.messages.inbox = state.messages.inbox.map(update);
+    state.messages.delegated = state.messages.delegated.map(update);
+    state.messages.reference = state.messages.reference.map(update);
+};
+
 export const updateTaskStatusInState = (id: number, done: boolean): void => {
     const update = (m: Message) => m.id === id ? { ...m, done, completed_at: done ? new Date().toISOString() : undefined } : m;
     state.messages.inbox     = state.messages.inbox.map(update);

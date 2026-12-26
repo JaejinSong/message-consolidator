@@ -35,7 +35,7 @@ func TestHandleHealth(t *testing.T) {
 
 func TestNewAPI_WiresFields(t *testing.T) {
 	t.Parallel()
-	scan := func(string, string) {}
+	scan := func(context.Context, string, string) bool { return true }
 	full := func() {}
 	api := NewAPI(nil, scan, full, nil, nil, nil, nil)
 	if api == nil {

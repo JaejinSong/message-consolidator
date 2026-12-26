@@ -313,26 +313,16 @@ func UpdateSubtaskStatus(ctx context.Context, q Querier, email string, id Messag
 		return fmt.Errorf("subtask %d of task %d not found or not owned", subtaskIndex, id)
 	}
 
-	if done && closeParentIfAllSubtasksDone(ctx, q, email, id) {
-		InvalidateCache(email)
-		return nil
-	}
-	InvalidateCacheActive(email)
+	InvalidateCache(email)
 	return nil
 }
 
-func closeParentIfAllSubtasksDone(ctx context.Context, q Querier, email string, id MessageID) bool {
-	res, err := q.ExecContext(ctx, closeParentIfAllSubtasksDoneSQL, time.Now(), int64(id), email)
-	if err != nil {
-		logger.Warnf("[STORE] subtask auto-close parent %d: %v", id, err)
-		return false
+func MarkMessageDoneIfAllSubtasksDone(ctx context.Context, q Querier, email string, id MessageID) error {
+	if _, err := q.ExecContext(ctx, closeParentIfAllSubtasksDoneSQL, time.Now(), int64(id), email); err != nil {
+		return fmt.Errorf("close parent after subtasks: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		logger.Warnf("[STORE] subtask auto-close parent %d rows affected: %v", id, err)
-		return true // Why: outcome unknown; treating it as closed invalidates both caches, the safe side.
-	}
-	return n > 0
+	InvalidateCache(email)
+	return nil
 }
 
 // UpdateSubtasks replaces the entire subtask list for a message.

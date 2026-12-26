@@ -19,7 +19,7 @@ import (
 // API holds all dependencies for API handlers, promoting testability and avoiding global state.
 type API struct {
 	Config           *config.Config
-	ScanFunc         func(email string, lang string)
+	ScanFunc         func(ctx context.Context, email string, lang string) bool
 	FullScanFunc     func()
 	Digest           func(ctx context.Context) error
 	WeeklyDispatch   func(ctx context.Context, recipient string) error
@@ -31,7 +31,7 @@ type API struct {
 }
 
 // NewAPI is a constructor for the API struct, making dependency injection explicit.
-func NewAPI(cfg *config.Config, scanFunc func(string, string), fullScanFunc func(), reports *services.ReportsService, tasks *services.TasksService, identityResolver *ai.IdentityResolver, bot *services.SlackBot) *API {
+func NewAPI(cfg *config.Config, scanFunc func(context.Context, string, string) bool, fullScanFunc func(), reports *services.ReportsService, tasks *services.TasksService, identityResolver *ai.IdentityResolver, bot *services.SlackBot) *API {
 	return &API{
 		Config:           cfg,
 		ScanFunc:         scanFunc,

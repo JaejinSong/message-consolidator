@@ -17,6 +17,10 @@ import (
 
 // any 사유: whatsmeow 이벤트는 events.Message/events.Connected 등 다양한 구조체로 내려옴 — type switch로 디스패치.
 func (m *WAManager) handleEvent(email string, client *whatsmeow.Client, evt any) {
+	if !m.beginWork() {
+		return
+	}
+	defer m.endWork()
 	switch v := evt.(type) {
 	case *events.Message:
 		m.handleMessageEvent(email, client, v)

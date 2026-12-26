@@ -1,7 +1,7 @@
 ---
 name: task_translator
 version: 1.1.0
-deepseekModel: deepseek-v4.1-flash
+deepseekModel: deepseek-v4.1-flash:1214
 deepseekThinking: off
 ---
 [System Instruction]

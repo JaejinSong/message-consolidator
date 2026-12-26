@@ -47,7 +47,7 @@ func TestChatExtractionReplay(t *testing.T) {
 	}
 	model := os.Getenv("CHAT_REPLAY_MODEL")
 	if model == "" {
-		model = "deepseek-v4.1-flash"
+		model = "deepseek-v4.1-flash:1214"
 	}
 
 	analyzer := core.GetAnalyzer(store.SourceSlack)

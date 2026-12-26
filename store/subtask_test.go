@@ -133,6 +133,9 @@ func TestUpdateSubtaskStatus_ReversePropagation(t *testing.T) {
 		if err := UpdateSubtaskStatus(ctx, db, email, MessageID(id), 1, true); err != nil {
 			t.Fatalf("toggle subtask 1: %v", err)
 		}
+		if err := MarkMessageDoneIfAllSubtasksDone(ctx, db, email, MessageID(id)); err != nil {
+			t.Fatal(err)
+		}
 		_ = db.QueryRow("SELECT done FROM messages WHERE id=?", id).Scan(&done)
 		if done != 1 {
 			t.Error("expected parent to be auto-closed when all subtasks are done")

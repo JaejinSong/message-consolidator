@@ -177,7 +177,7 @@ func TestHandleToggleSubtask_WithDB(t *testing.T) {
 	_, _ = store.GetOrCreateUser(context.Background(), email, "U", "")
 	_, _ = store.GetDB().Exec("INSERT INTO messages (id, user_email, task, source, source_ts) VALUES (?, ?, ?, ?, ?)", 55, email, "T", "slack", "ts55")
 
-	api := &API{}
+	api := &API{Tasks: services.NewTasksService(nil, nil)}
 	body, _ := json.Marshal(map[string]interface{}{"id": 55, "subtask_index": 0, "done": true})
 	req, _ := http.NewRequest("POST", "/api/messages/subtask", bytes.NewBuffer(body))
 	req = req.WithContext(WithMockUser(req.Context(), email))

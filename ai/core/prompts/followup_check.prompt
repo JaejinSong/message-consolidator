@@ -1,7 +1,7 @@
 ---
 name: followup_check
 version: 1.0.0
-deepseekModel: deepseek-v4.1-flash
+deepseekModel: deepseek-v4.1-flash:1214
 deepseekThinking: on
 ---
 [System Instruction]

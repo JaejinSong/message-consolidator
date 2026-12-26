@@ -24,7 +24,7 @@ import (
 // Two slots, not three: offline replay (services/bluf_replay_live_test.go) across 5 windows
 // found inter-model and intra-model lead agreement both at 1.00, so a third lab added no
 // signal. minimax-m3 was dropped as the slowest arm (51s vs 17-23s on 2026-10-19).
-var blufPanelModels = []string{"deepseek-v4.1-flash", "glm-5.3"}
+var blufPanelModels = []string{"deepseek-v4.1-flash:1214", "glm-5.3"}
 
 // blufPanelTemps spreads sampling across panel slots.
 var blufPanelTemps = []float64{0.15, 0.45, 0.75}

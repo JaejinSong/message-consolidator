@@ -65,6 +65,9 @@ func TestUpdateSubtaskStatus_SequentialToggleClosesParent(t *testing.T) {
 		}
 	}
 
+	if err := MarkMessageDoneIfAllSubtasksDone(ctx, db, "a@example.com", MessageID(id)); err != nil {
+		t.Fatal(err)
+	}
 	s := readSubtaskRow(t, db, id)
 	if !s.subtasks[0].Done || !s.subtasks[1].Done {
 		t.Errorf("both subtasks should be done: %+v", s.subtasks)
@@ -145,6 +148,9 @@ func TestUpdateSubtaskStatus_UncheckAfterCloseDoesNotReopen(t *testing.T) {
 		}
 	}
 
+	if _, err := db.ExecContext(ctx, `UPDATE messages SET done = 1, completed_at = CURRENT_TIMESTAMP WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
 	if err := UpdateSubtaskStatus(ctx, db, "a@example.com", MessageID(id), 0, false); err != nil {
 		t.Fatalf("uncheck: %v", err)
 	}
@@ -190,7 +196,7 @@ func TestUpdateSubtaskStatus_ConcurrentTogglesKeepBoth(t *testing.T) {
 			t.Fatalf("iter %d: toggle errors: %v %v", n, errs[0], errs[1])
 		}
 		s := readSubtaskRow(t, raw, id)
-		if !s.subtasks[0].Done || !s.subtasks[1].Done || s.done != 1 || !s.completedAt.Valid {
+		if !s.subtasks[0].Done || !s.subtasks[1].Done || s.done != 0 {
 			t.Fatalf("iter %d: lost update: %s done=%d", n, s.rawJSON, s.done)
 		}
 	}

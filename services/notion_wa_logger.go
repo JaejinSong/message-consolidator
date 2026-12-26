@@ -96,20 +96,22 @@ func (w *WANotionLogger) Start(ctx context.Context) {
 	for {
 		select {
 		case <-timer.C:
-			w.flush(ctx)
+			if err := w.Flush(ctx); err != nil {
+				logger.Errorf("[notion-wa] flush failed: %v", err)
+			}
 			timer.Reset(primes.Pick(primes.Seconds))
 		case <-ctx.Done():
-			// Why: ctx is already cancelled here; WithoutCancel lets the final flush run
-			// while keeping the trace context.
-			w.flush(context.WithoutCancel(ctx))
 			return
 		}
 	}
 }
 
 func (w *WANotionLogger) flush(ctx context.Context) {
+	_ = w.Flush(ctx)
+}
+
+func (w *WANotionLogger) Flush(ctx context.Context) (flushErr error) {
 	traceCtx, _ := trace.Start(ctx, "/notion-wa-flush")
-	var flushErr error
 	defer func() { _ = trace.End(traceCtx, flushErr) }()
 
 	w.mu.Lock()
@@ -145,6 +147,7 @@ func (w *WANotionLogger) flush(ctx context.Context) {
 			}
 		}
 	}
+	return flushErr
 }
 
 func (w *WANotionLogger) ensureDatabase(ctx context.Context, month string) (string, error) {

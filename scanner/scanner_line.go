@@ -56,7 +56,9 @@ func runLineForAllUsers(ctx context.Context, wg *sync.WaitGroup) {
 
 	// Why: flush scan metadata after all chats processed, mirroring WhatsApp/Telegram pattern.
 	for _, b := range bundles {
-		store.PersistAllScanMetadata(ctx, b.user.Email)
+		if err := store.PersistAllScanMetadata(ctx, b.user.Email); err != nil {
+			logger.Warnf("[SCAN] failed to persist scan metadata for %s: %v", b.user.Email, err)
+		}
 	}
 }
 
@@ -253,8 +255,8 @@ func dispatchLineCrossChannelCompletions(ctx context.Context, chatID string, row
 	if len(signalRows) == 0 {
 		return
 	}
-	asyncCtx := context.WithoutCancel(ctx)
-	go func(bgCtx context.Context, chat string, sigRows []db.LineInbox, users []userBundle) {
+	startDetached(ctx, func(bgCtx context.Context) {
+		chat, sigRows, users := chatID, signalRows, bundles
 		defer safego.Recover("line-crosschannel-completion-" + chat)
 		for _, b := range users {
 			for _, r := range sigRows {
@@ -268,7 +270,7 @@ func dispatchLineCrossChannelCompletions(ctx context.Context, chatID string, row
 				}
 			}
 		}
-	}(asyncCtx, chatID, signalRows, bundles)
+	})
 }
 
 func findBundle(bundles []userBundle, email string) *userBundle {

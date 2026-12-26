@@ -8,6 +8,11 @@ import type { ProposalGroup } from './renderers/settings-renderer';
 // Why: shared shape for mutation endpoints that the backend answers with `{ status: "ok" }` or
 // `{ status, user }` — keeps the per-method generic narrow without losing the optional user echo
 // some toggles return for cheap stat refresh.
+export interface TaskCompletionResponse {
+    user: UserProfile;
+    task: Message;
+}
+
 export interface ApiStatusResponse {
     status?: string;
     user?: UserProfile;
@@ -134,7 +139,7 @@ export const api = {
         return apiFetch('/messages/search', { params: { q, lang }, errorMessage: 'Search messages failed' });
     },
 
-    async toggleDone(id: string | number, done: boolean): Promise<{ user?: UserProfile }> {
+    async toggleDone(id: string | number, done: boolean): Promise<TaskCompletionResponse> {
         const validatedId = ensureInt(id);
         return apiFetch('/messages/done', {
             method: 'POST',
@@ -179,7 +184,7 @@ export const api = {
         });
     },
 
-    async toggleSubtask(id: string | number, subtaskIndex: number, done: boolean): Promise<{ user?: UserProfile }> {
+    async toggleSubtask(id: string | number, subtaskIndex: number, done: boolean): Promise<TaskCompletionResponse> {
         const validatedId = ensureInt(id);
         return apiFetch('/subtasks/toggle', {
             method: 'POST',

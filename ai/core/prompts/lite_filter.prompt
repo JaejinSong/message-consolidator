@@ -1,7 +1,7 @@
 ---
 name: lite_filter
 version: 1.3.0
-deepseekModel: deepseek-v4.1-flash
+deepseekModel: deepseek-v4.1-flash:1214
 deepseekThinking: off
 ---
 [System Instruction]

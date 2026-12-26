@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"message-consolidator/db"
 	"message-consolidator/logger"
@@ -225,16 +226,17 @@ type scanMetaUpdate struct {
 	ts     string
 }
 
-func PersistAllScanMetadata(ctx context.Context, userEmail string) {
+func PersistAllScanMetadata(ctx context.Context, userEmail string) error {
 	toPersist := snapshotDirtyScanEntries(userEmail)
 	if len(toPersist) == 0 {
-		return //Why: Avoids unnecessary database connections if no dirty metadata entries exist.
+		return nil //Why: Avoids unnecessary database connections if no dirty metadata entries exist.
 	}
 	if err := persistScanMetadataTx(ctx, userEmail, toPersist); err != nil {
 		logger.Errorf("[STORE] persist scan metadata failed after retries: %v", err)
-		return
+		return err
 	}
 	clearDirtyScanFlags(userEmail, toPersist)
+	return nil
 }
 
 func snapshotDirtyScanEntries(userEmail string) []scanMetaUpdate {
@@ -255,9 +257,30 @@ func snapshotDirtyScanEntries(userEmail string) []scanMetaUpdate {
 	return out
 }
 
+func retryScanMetadata(ctx context.Context, fn func() error) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		err = fn()
+		if err == nil || !isTransientDBError(err) {
+			return err
+		}
+		timer := time.NewTimer(100 * time.Millisecond * (1 << attempt))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
+}
+
 func persistScanMetadataTx(ctx context.Context, userEmail string, updates []scanMetaUpdate) error {
-	return WithDBRetry("PersistAllScanMetadata", func() error {
-		tx, err := GetDB().Begin()
+	return retryScanMetadata(ctx, func() error {
+		tx, err := GetDB().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
@@ -290,7 +313,10 @@ func clearDirtyScanFlags(userEmail string, updates []scanMetaUpdate) {
 	}
 }
 
-func FlushAllScanMetadata() {
+func FlushAllScanMetadata(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	metadataMu.RLock()
 	usersToFlush := make(map[string]bool)
 	for key := range dirtyScanKeys {
@@ -301,9 +327,11 @@ func FlushAllScanMetadata() {
 	}
 	metadataMu.RUnlock()
 
+	var flushErr error
 	for email := range usersToFlush {
-		PersistAllScanMetadata(context.Background(), email)
+		flushErr = errors.Join(flushErr, PersistAllScanMetadata(ctx, email))
 	}
+	return flushErr
 }
 
 type SlackThreadMeta struct {

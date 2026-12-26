@@ -15,9 +15,10 @@ import (
 
 	"message-consolidator/ai"
 
+	"sync"
+
 	"github.com/whatap/go-api/trace"
 	"golang.org/x/sync/errgroup"
-	"sync"
 )
 
 var inFlightMessages sync.Map
@@ -60,8 +61,6 @@ var deps scanDeps
 func StartBackgroundScanner(ctx context.Context) <-chan struct{} {
 	logger.Infof("[SCAN] background scanner started (second-cadence=%v hour-cadence=%v)", primes.Seconds, hourPrimePool)
 
-	var wg sync.WaitGroup
-
 	loops := []*primeLoop{
 		{name: "gmail", traceName: "/Background-Gmail-Scan", runFn: runGmailForAllUsers},
 		{name: "whatsapp", traceName: "/Background-WhatsApp-Scan", runFn: runWhatsAppForAllUsers},
@@ -84,23 +83,25 @@ func StartBackgroundScanner(ctx context.Context) <-chan struct{} {
 		{name: "daily-digest", traceName: "/Background-Reports-DailyDigest", runFn: runDailyDigest, pool: hourPrimePool},
 		{name: "weekly-report", traceName: "/Background-Reports-WeeklyReport", runFn: runWeeklyReport, pool: hourPrimePool},
 	}
-	for _, l := range loops {
-		first := l.pickNext()
-		logger.Infof("[SCAN] %s loop start interval=%s", l.name, first)
-		wg.Add(1)
-		go l.start(ctx, &wg, first)
-	}
+	return startBackgroundLoops(ctx, loops)
+}
 
-	done := make(chan struct{})
-	go func() {
-		defer safego.Recover("scanner-wg-sentinel")
-		defer close(done)
-		<-ctx.Done()
-		logger.Infof("[SCAN] shutdown signal received; waiting for in-flight tasks...")
+func startBackgroundLoops(ctx context.Context, loops []*primeLoop) <-chan struct{} {
+	lifecycle := newScannerLifecycle(ctx)
+	scannerLifecycleState.Lock()
+	scannerLifecycleState.current = lifecycle
+	scannerLifecycleState.Unlock()
+	lifecycle.start(ctx, func(context.Context) {
+		var wg sync.WaitGroup
+		loopCtx := context.WithValue(ctx, lifecycleContextKey{}, lifecycle)
+		for _, l := range loops {
+			first := l.pickNext()
+			wg.Add(1)
+			go l.start(loopCtx, &wg, first)
+		}
 		wg.Wait()
-		logger.Infof("[SCAN] all background tasks finished gracefully.")
-	}()
-	return done
+	})
+	return lifecycle.done
 }
 
 func RunAllScans(ctx context.Context, wg *sync.WaitGroup) {
@@ -154,7 +155,9 @@ func performSlackScan(ctx context.Context, users []store.User, wg *sync.WaitGrou
 
 func finalizeScanCycle(ctx context.Context, users []store.User) {
 	for _, u := range users {
-		store.PersistAllScanMetadata(ctx, u.Email)
+		if err := store.PersistAllScanMetadata(ctx, u.Email); err != nil {
+			logger.Warnf("[SCAN] failed to persist scan metadata for %s: %v", u.Email, err)
+		}
 	}
 
 	if err := store.ArchiveOldTasks(ctx); err != nil {
@@ -213,7 +216,9 @@ func scanAllSources(parentCtx context.Context, user store.User, aliases []string
 
 	effAl := services.GetEffectiveAliases(user, aliases)
 	_ = scanUserChannels(ctx, user.Email, effAl, wg)
-	store.PersistAllScanMetadata(ctx, user.Email)
+	if err := store.PersistAllScanMetadata(ctx, user.Email); err != nil {
+		logger.Warnf("[SCAN] failed to persist scan metadata for %s: %v", user.Email, err)
+	}
 }
 func scanUserChannels(ctx context.Context, email string, effAl []string, wg *sync.WaitGroup) error {
 	var eg errgroup.Group
@@ -306,8 +311,8 @@ func claimInFlight(email string, ids []store.MessageID) (claimed []store.Message
 	return claimed, release
 }
 
-func Scan(email string, lang string, wg *sync.WaitGroup) {
-	traceCtx, _ := trace.Start(context.Background(), "/Scanner-Manual")
+func Scan(ctx context.Context, email string, lang string, wg *sync.WaitGroup) {
+	traceCtx, _ := trace.Start(ctx, "/Scanner-Manual")
 	defer func() { _ = trace.End(traceCtx, nil) }()
 
 	user, err := store.GetOrCreateUser(traceCtx, email, "", "")
@@ -325,7 +330,9 @@ func Scan(email string, lang string, wg *sync.WaitGroup) {
 	}())
 	runManualScans(ctx, user, effAl, lang, wg)
 
-	store.PersistAllScanMetadata(ctx, user.Email)
+	if err := store.PersistAllScanMetadata(ctx, user.Email); err != nil {
+		logger.Warnf("[SCAN] failed to persist scan metadata for %s: %v", user.Email, err)
+	}
 }
 
 func runManualScans(ctx context.Context, user *store.User, effAl []string, lang string, wg *sync.WaitGroup) {

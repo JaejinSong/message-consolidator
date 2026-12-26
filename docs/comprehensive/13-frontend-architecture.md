@@ -241,18 +241,13 @@ graph TD
 
 ### 3.4 Optimistic Update 패턴
 
-사용자 응답성을 위해 서버 응답 전 UI를 먼저 갱신하고 실패 시 롤백합니다:
+완료 버튼과 후보 확인은 공통 `setTaskDone` 경로를 사용합니다. 요청 전에 task snapshot을 저장하고 상태를 낙관적으로 바꾸며, 실패하면 반대 값을 추정하지 않고 snapshot을 복구합니다. task ID별 pending guard는 같은 task의 중복 요청을 막고 다른 task의 요청은 독립적으로 처리합니다. 서버의 완료 필드를 병합할 때 번역 필드는 보존하며 polling generation이 오래된 응답의 덮어쓰기를 막습니다.
 
-```ts
-// 1. Optimistic Update
-updateTaskStatusInState(id, done);
-updateTaskNodeStatus(id, done);
-// 2. API 호출
-await api.toggleDone(id, done);
-// 3. 실패 시 Rollback
-updateTaskStatusInState(id, !done);
-updateTaskNodeStatus(id, !done);
-```
+**한국어:** 완료 후 카드 갱신은 details 열림 상태, 편집 입력, focus와 selection을 보존하고 사이드바 카운트를 갱신합니다. 비편집 카드의 숨은 edit input에 남은 이전 값을 복원해 새 번역 결과를 덮는 회귀와 저장 중 카드 교체로 PATCH가 중복되는 회귀를 각각 RED→GREEN 테스트로 고쳤습니다. draft 복원은 활성 편집 form에만 적용합니다. `src/completion-state.test.ts`, `src/app.search.test.ts`, `src/renderer.test.ts`가 단위 회귀를 고정합니다.
+
+**English:** Completion refresh preserves open details, edit input, focus and selection, and updates the sidebar count. Two renderer regressions—restoring a stale value from a non-editing card's hidden edit input over a new translation, and duplicate PATCH requests when a card is replaced during a busy save—were fixed with RED→GREEN tests. Draft restoration now applies only to the active edit form. Unit regression coverage lives in `src/completion-state.test.ts`, `src/app.search.test.ts`, and `src/renderer.test.ts`.
+
+Frontend validation passed: Vitest 39 files / 588 tests, `tsc`, `npm run lint`, production build, and six Chromium scenarios with a mock API: ordinary completion, candidate confirmation success/failure, same-ID dedupe with different-ID parallel work, parent completion/count after the final subtask, and edit-state preservation. No remote user data or live API was used. Completion-time failure restoration used a fixture to seed initial state, followed by an actual click and failed mock API response. Ordinary completion followed by a full-list refetch has not been browser-tested for edit preservation.
 
 `onDeleteTask`의 롤백은 더 복잡합니다: 삭제된 태스크를 카테고리 기반으로(`category === 'requested'` → `delegated`, `'personal'` → `inbox`, 기타 → `reference`) 올바른 배열에 `upsertItem`으로 복원하고 `renderMessages(state.messages)` 전체 재렌더를 트리거합니다. 개별 DOM 삽입보다 안전한 fallback입니다.
 
@@ -449,7 +444,7 @@ export { renderProposals } from './renderers/settings-renderer';
 | 함수 | 방식 |
 |---|---|
 | `removeTaskNode(id)` | CSS 애니메이션(`c-message-card--removing`) + 300ms 후 DOM 제거 |
-| `updateTaskNodeStatus(id, done)` | classList.toggle만 변경 — re-render 없음 |
+| `updateTaskNodeStatus(id, done)` | 완료 상태 부분 갱신. 완료 명령 경로는 카드 갱신과 상호작용 상태 복원을 함께 수행 |
 | `updateSubtaskNodeStatus(taskId, idx, done)` | subtask-item 요소만 직접 조작 |
 
 ### 6.3 getVisibleUntranslatedIds — 배치 번역 트리거 소스

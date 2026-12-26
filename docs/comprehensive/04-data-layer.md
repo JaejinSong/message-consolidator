@@ -673,11 +673,15 @@ _, err, _ := sfGroup.Do(sfKey, func() (any, error) {
 **한국어:** 두 가지 무효화 함수로 범위를 제한합니다:
 
 - `InvalidateCacheActive(email)` — 활성 메시지 캐시만 삭제. 아카이브 캐시 미영향. 사용처: `SaveMessage`, `UpdateTaskText`, `AppendOriginalText` 등 활성 메시지 변경
-- `InvalidateCache(email)` — 활성 + 아카이브 캐시 모두 삭제. 사용처: `MarkMessageDone` (lifecycle 변경, is_archived flip), `MergeTasksWithTitle` (category='merged' 설정)
+- `InvalidateCache(email)` — 활성 + 아카이브 캐시 모두 삭제. 사용처: `MarkMessageDone` (lifecycle 변경, is_archived flip), `MergeTasksWithTitle` (category='merged' 설정), 부모 완료 여부가 바뀔 수 있는 `UpdateSubtaskStatus`
 
 `UpdateTaskFullAppend`는 `(email, room, id)` 소유권을 확인한 뒤 제목을 갱신하고 원문을 덧붙입니다. 제목이 실제로 바뀔 때만 기존 번역을 같은 트랜잭션에서 삭제하며, 같은 제목의 append는 번역을 유지합니다. 전달된 트랜잭션은 호출자가 관리합니다.
 
-**English:** The distinction exists because `is_archived` is a virtual column derived from `done`, `is_deleted`, and `category`. Any write that changes those values must flush both caches. Writes that only update `task` text or `subtasks` can safely invalidate only the active cache.
+**English:** The distinction exists because `is_archived` is a virtual column derived from `done`, `is_deleted`, and `category`. Any write that changes those values must flush both caches. Writes that only update task text can invalidate only the active cache. Subtask updates invalidate both caches because the final subtask may complete its parent and change lifecycle.
+
+**한국어:** 활성·아카이브 캐시 refresh는 조회 전 사용자별 generation을 저장하고, 그 사이 무효화가 없었을 때만 결과를 게시합니다. package-level `runTaskTx`가 자체 소유한 commit이 성공한 뒤 캐시를 무효화합니다. 호출자가 외부 `*sql.Tx`를 전달하면 commit 뒤 무효화도 호출자 책임입니다. 두 캐시는 generation을 공유합니다. `store/db.go`의 별도 boot cache refresh goroutine은 아직 join되지 않으며 Open 항목입니다.
+
+**English:** Active and archive refreshes snapshot a per-user generation before querying and publish only if no invalidation advanced it meanwhile. The package-level `runTaskTx` invalidates after its owned commit succeeds; callers that supply an external `*sql.Tx` own invalidation after their commit. Both caches share the generation. The boot-time cache refresh goroutine in `store/db.go` remains unjoined and is tracked separately as Open.
 
 `UpdateTaskFullAppend` verifies `(email, room, id)` ownership before updating the title and appending original text. It deletes prior translations in the same transaction only when the title changes; appends that keep the title preserve the translation. The caller retains ownership of a supplied transaction.
 

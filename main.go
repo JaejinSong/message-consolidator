@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"message-consolidator/ai"
 	"message-consolidator/auth"
@@ -78,11 +79,7 @@ func main() {
 	scanner.WireWeeklyReport(reportsSvc)
 	scanner.WireDailyDigest(reportsSvc)
 
-	api := handlers.NewAPI(cfg, func(email, lang string) {
-		var wg sync.WaitGroup
-		scanner.Scan(email, lang, &wg)
-		wg.Wait()
-	}, func() {
+	api := handlers.NewAPI(cfg, scanner.StartManualScan, func() {
 		var wg sync.WaitGroup
 		scanner.RunAllScans(ctx, &wg)
 		wg.Wait()
@@ -91,17 +88,13 @@ func main() {
 	api.Digest = scanner.TriggerDigest
 	api.WeeklyDispatch = scanner.TriggerWeeklyReport
 
-	srv, scannerDone := setupApp(ctx, cfg, api)
+	srv, lifecycle := setupApp(ctx, cfg, api)
 
 	waitForShutdownSignal()
-	runShutdown(shutdownSteps{
-		drainHTTP:         drainServer(srv),
-		cancelBackground:  cancel,
-		backgroundDone:    scannerDone,
-		disconnectClients: disconnectClients,
-		flush:             flushInMemoryData,
-		closeDB:           closeDB,
-	}, shutdownBudget)
+	if err := runShutdown(shutdownSteps{drainHTTP: drainServer(srv), cancelBackground: cancel, backgroundDone: lifecycle.scannerDone, disconnectClients: disconnectClients, bootDone: lifecycle.bootDone, notionDone: lifecycle.notionDone, notionFlush: lifecycle.notionFlush, flush: flushInMemoryData, closeDB: closeDB}, shutdownBudget); err != nil {
+		logger.Errorf("[SHUTDOWN] shutdown failed: %v", err)
+		return
+	}
 }
 
 // Why: Diagnoses DSN-modifying env vars (TURSO_*/WHATAP_*) at boot. Secrets masked.
@@ -133,24 +126,11 @@ func initSlackBot(cfg *config.Config, tasks *services.TasksService) *services.Sl
 	return services.NewSlackBot(channels.NewSlackClient(cfg.SlackToken), tasks)
 }
 
-// aiProviderConfig maps the application Config onto the
-// ai.ProviderConfig used to construct the text-generation client.
-func aiProviderConfig(cfg *config.Config) ai.ProviderConfig {
-	return ai.ProviderConfig{
-		DeepSeekAPIKey:           cfg.DeepSeekAPIKey,
-		DeepSeekBaseURL:          cfg.DeepSeekBaseURL,
-		DeepSeekFilterModel:      cfg.DeepSeekFilterModel,
-		DeepSeekAnalysisModel:    cfg.DeepSeekAnalysisModel,
-		DeepSeekTranslationModel: cfg.DeepSeekTranslationModel,
-		DeepSeekReportModel:      cfg.DeepSeekReportModel,
-	}
-}
-
 // Why: Boots AI-backed services lazily; falls back to AI-less TasksService when no
 // API key is configured.
 func initAIServices(ctx context.Context, cfg *config.Config) (*services.ReportsService, *services.TasksService, *ai.IdentityResolver, *services.FilterReviewService) {
 	var gClient *ai.AIClient
-	if pc := aiProviderConfig(cfg); pc.Enabled() {
+	if pc := ai.ProviderConfigFromConfig(cfg); pc.Enabled() {
 		var err error
 		// Why: the transport takes ctx only per request via http.Request, not at construction.
 		gClient, err = ai.NewAIClient(pc) //nolint:contextcheck // see comment above
@@ -182,56 +162,84 @@ const shutdownBudget = 31 * time.Second
 
 // shutdownSteps injects each teardown action so runShutdown ordering is testable without real clients.
 type shutdownSteps struct {
-	drainHTTP         func(ctx context.Context) error
+	drainHTTP         func(context.Context) error
 	cancelBackground  func()
 	backgroundDone    <-chan struct{}
-	disconnectClients func()
-	flush             func()
-	closeDB           func()
+	disconnectClients func(context.Context) error
+	bootDone          <-chan struct{}
+	notionDone        <-chan struct{}
+	notionFlush       func(context.Context) error
+	flush             func(context.Context) error
+	closeDB           func() error
 }
 
 // Why: cancel first so ctx-bound handlers and scanner loops unwind during the drain; clients disconnect only after both are done.
-func runShutdown(steps shutdownSteps, budget time.Duration) {
-	logger.Infof("[SHUTDOWN] shutting down server gracefully...")
-	shutdownStart := time.Now()
-
-	budgetCtx, cancelBudget := context.WithTimeout(context.Background(), budget)
-	defer cancelBudget()
-
-	logger.Infof("[SHUTDOWN] 1/5 Stopping background workers...")
+func runShutdown(steps shutdownSteps, budget time.Duration) error {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
 	steps.cancelBackground()
-
-	logger.Infof("[SHUTDOWN] 2/5 Waiting for active HTTP requests to finish (Max %v)...", budget)
-	if err := steps.drainHTTP(budgetCtx); err != nil {
+	if err := runShutdownPhase(ctx, steps.drainHTTP); err != nil {
 		logger.Errorf("[SHUTDOWN] server shutdown error: %v", err)
+		if ctx.Err() != nil {
+			return fmt.Errorf("drain HTTP: %w", ctx.Err())
+		}
 	}
+	if err := waitShutdownDone(ctx, steps.backgroundDone); err != nil {
+		return fmt.Errorf("scanner: %w", err)
+	}
+	if err := waitShutdownDone(ctx, steps.bootDone); err != nil {
+		return fmt.Errorf("client initialization: %w", err)
+	}
+	if err := runShutdownPhase(ctx, steps.disconnectClients); err != nil {
+		return fmt.Errorf("disconnect clients: %w", err)
+	}
+	if err := waitShutdownDone(ctx, steps.notionDone); err != nil {
+		return fmt.Errorf("notion loop: %w", err)
+	}
+	if err := runShutdownPhase(ctx, steps.notionFlush); err != nil {
+		return fmt.Errorf("notion flush: %w", err)
+	}
+	if err := runShutdownPhase(ctx, steps.flush); err != nil {
+		return fmt.Errorf("flush in-memory data: %w", err)
+	}
+	if err := runShutdownPhase(ctx, func(context.Context) error { return steps.closeDB() }); err != nil {
+		return fmt.Errorf("close database: %w", err)
+	}
+	logger.Infof("[SHUTDOWN] server exited. total shutdown time: %v", time.Since(start))
+	return nil
+}
 
-	logger.Infof("[SHUTDOWN] 3/5 Waiting for background workers to finish...")
+func waitShutdownDone(ctx context.Context, done <-chan struct{}) error {
 	select {
-	case <-steps.backgroundDone:
-	case <-budgetCtx.Done():
-		logger.Warnf("[SHUTDOWN] timeout waiting for background workers; continuing shutdown.")
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return ctx.Err()
 	}
+}
 
-	logger.Infof("[SHUTDOWN] 4/5 Disconnecting external clients and flushing in-memory data...")
-	var wg sync.WaitGroup
-	wg.Add(2)
+func runShutdownPhase(ctx context.Context, phase func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
 	go func() {
-		defer wg.Done()
-		defer safego.Recover("shutdown-disconnect")
-		steps.disconnectClients()
+		if err := ctx.Err(); err != nil {
+			done <- err
+			return
+		}
+		done <- phase(ctx)
 	}()
-	go func() {
-		defer wg.Done()
-		defer safego.Recover("shutdown-flush")
-		steps.flush()
-	}()
-	wg.Wait()
-
-	logger.Infof("[SHUTDOWN] 5/5 Closing database connections...")
-	steps.closeDB()
-
-	logger.Infof("[SHUTDOWN] server exited. total shutdown time: %v", time.Since(shutdownStart))
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
 }
 
 // Why: Shutdown only stops accepting and waits; on budget expiry Close force-drops lingering connections.
@@ -245,44 +253,63 @@ func drainServer(srv *http.Server) func(context.Context) error {
 	}
 }
 
-func disconnectClients() {
-	channels.DisconnectAllWhatsApp()
-	channels.DisconnectAllTelegram()
+func disconnectClients(ctx context.Context) error {
+	if err := channels.DefaultWAManager.Shutdown(ctx); err != nil {
+		return fmt.Errorf("whatsapp: %w", err)
+	}
+	if err := channels.DefaultTelegramManager.Shutdown(ctx); err != nil {
+		return fmt.Errorf("telegram: %w", err)
+	}
+	return nil
 }
 
-func flushInMemoryData() {
-	if err := store.FlushTokenUsage(context.Background()); err != nil {
-		logger.Errorf("[SHUTDOWN] failed to flush token usage: %v", err)
+func flushInMemoryData(ctx context.Context) error {
+	if err := store.FlushTokenUsage(ctx); err != nil {
+		return fmt.Errorf("token usage: %w", err)
 	}
-	store.FlushAllScanMetadata()
+	if err := store.FlushAllScanMetadata(ctx); err != nil {
+		return fmt.Errorf("scan metadata: %w", err)
+	}
 	logger.Infof("[SHUTDOWN] In-memory data flushed successfully.")
+	return nil
 }
 
-func closeDB() {
+func closeDB() error {
 	if db := store.GetDB(); db != nil {
-		db.Close()
+		return db.Close()
 	}
+	return nil
 }
 
 // Why: Encapsulates the wiring of external services, background workers, and HTTP routes to provide a testable, fully configured server instance.
-func setupApp(ctx context.Context, cfg *config.Config, api *handlers.API) (*http.Server, <-chan struct{}) {
+type appLifecycle struct {
+	scannerDone <-chan struct{}
+	bootDone    <-chan struct{}
+	notionDone  <-chan struct{}
+	notionFlush func(context.Context) error
+}
+
+func setupApp(ctx context.Context, cfg *config.Config, api *handlers.API) (*http.Server, appLifecycle) {
 	waDBLogger := services.NewWADBLogger()
 	waDBLogger.ChatNameResolver = channels.DefaultWAManager.GetGroupName
 	waNotionLogger := services.NewWANotionLogger(cfg.NotionToken, cfg.NotionWALogPageID) //nolint:contextcheck // whataphttpx.Client takes no ctx by design; trace rides on http.Request.Context (see package doc)
 	waNotionLogger.ChatNameResolver = channels.DefaultWAManager.GetGroupName
+	notionDone := make(chan struct{})
 	if waNotionLogger.Enabled() {
 		logger.Infof("[notion-wa] enabled (page=%s)", cfg.NotionWALogPageID)
 		go func() {
+			defer close(notionDone)
 			defer safego.Recover("notion-wa-logger")
 			waNotionLogger.Start(ctx)
 		}()
 	} else {
 		logger.Infof("[notion-wa] disabled: NOTION_TOKEN or NOTION_WA_LOG_PAGE_ID not set")
+		close(notionDone)
 	}
 	wireWhatsAppHooks(ctx, waDBLogger, waNotionLogger)
 	wireTelegramHooks(ctx)
 	channels.InitLINE(ctx, cfg.LineChannelToken)
-	bootChannelClients(ctx, cfg)
+	bootDone := bootChannelClients(ctx, cfg)
 
 	//Why: Initializes OAuth configurations for third-party integrations (Google/Gmail) and system-wide authentication.
 	auth.SetupOAuth(cfg)
@@ -312,7 +339,7 @@ func setupApp(ctx context.Context, cfg *config.Config, api *handlers.API) (*http
 		}
 	}()
 
-	return srv, scannerDone
+	return srv, appLifecycle{scannerDone: scannerDone, bootDone: bootDone, notionDone: notionDone, notionFlush: waNotionLogger.Flush}
 }
 
 // Why: WhatsApp IoC hooks injected before client boot — UpdateUserWAJID writes back via Background ctx because OnConnected/OnLoggedOut fire from manager goroutines outlasting the boot ctx.
@@ -373,17 +400,27 @@ func wireTelegramHooks(ctx context.Context) {
 }
 
 // Why: Init*X owns its own long-lived client lifecycle (teardown via DisconnectAllX in runShutdown), so it intentionally outlives the boot ctx.
-func bootChannelClients(ctx context.Context, cfg *config.Config) {
-	users, _ := store.GetAllUsers(ctx)
+func bootChannelClients(ctx context.Context, cfg *config.Config) <-chan struct{} {
+	done := make(chan struct{})
+	users, err := store.GetAllUsers(ctx)
+	if err != nil {
+		logger.Errorf("[INIT] failed to load users for channel initialization: %v", err)
+	}
+	var wg sync.WaitGroup
 	for _, u := range users {
 		email := u.Email
-		go func() { //nolint:contextcheck // Independent lifecycle owned by WAManager; teardown via DisconnectAllWhatsApp.
+		wg.Add(2)
+		go func() { //nolint:contextcheck // WAManager owns cancellation; bootDone and Shutdown join initialization.
+			defer wg.Done()
 			defer safego.Recover("init-whatsapp-" + email)
 			channels.DefaultWAManager.InitWhatsApp(email, cfg)
 		}()
-		go func() { //nolint:contextcheck // Independent lifecycle owned by TelegramManager; teardown via DisconnectAllTelegram.
+		go func() { //nolint:contextcheck // TelegramManager owns cancellation; bootDone and Shutdown join initialization.
+			defer wg.Done()
 			defer safego.Recover("init-telegram-" + email)
 			channels.DefaultTelegramManager.InitTelegram(email, cfg)
 		}()
 	}
+	go func() { wg.Wait(); close(done) }()
+	return done
 }

@@ -54,6 +54,10 @@ Rules enforced:
 | `slack_bot.go` | `SlackBot` | Slack DM bot command dispatch and Block Kit interaction handling |
 | `slack_bot_blocks.go` | Pure functions | Block Kit rendering — paginated task list, action buttons |
 
+### AI provider configuration (2026-11-03)
+
+`ai.ProviderConfigFromConfig` is the shared mapper for the six provider configuration fields used by HTTP and scanner assembly. AI service instances and their concurrency limits remain separate between request handling and background scanning. An AI client initialization error does not prevent independent non-AI scanner services from initializing.
+
 ---
 
 ## 2. Task Pipeline
@@ -285,6 +289,12 @@ metadata, not AI, to prevent the common "Thanks! / Done." message from
 falsely closing a task that only the actual assignee should close.
 
 ---
+
+### Completion ownership update (2026-11-03)
+
+Subtask completion policy now lives in `TasksService`; the Store performs guarded writes and invalidates the full cache after mutation. The parent task is not reopened when a subtask is unchecked. If the parent completion update fails, the child change succeeds and the failure is logged. Completion endpoints return both `{user, task}`; the task response removes original text with `StripOriginalText` and carries `has_original`. Automatic subtask completion does not emit a new learning event.
+
+The package-level `runTaskTx` invalidates the user's cache after a commit it owns succeeds. For a caller-owned transaction, the caller remains responsible for invalidation after commit.
 
 ## 3. Consolidate — Pre-Persistence Deduplication
 

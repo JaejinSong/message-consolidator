@@ -500,6 +500,10 @@ sequenceDiagram
 | **IoC 훅 (setupApp 내)** | `wireWhatsAppHooks/wireTelegramHooks`는 `bootChannelClients` 이전에 실행. 채널 매니저가 OnConnected를 실행하기 전에 스토어 콜백이 등록되어야 WAJID/TgID가 DB에 기록됨 |
 | **bootChannelClients** | 사용자별 고루틴을 띄움. ctx가 아닌 `context.Background()`로 실행하는 이유는 boot ctx 종료 후에도 채널 생명 주기가 독립적으로 지속되어야 하기 때문 |
 
+**한국어:** 2026-11-03 기준 main의 HTTP 서비스 조립과 scanner wiring은 `ai.ProviderConfigFromConfig`의 공통 6개 필드 mapper를 사용합니다. AI client/서비스 인스턴스는 HTTP와 scanner 사이에서 계속 분리해 동시성 격리를 유지합니다. scanner의 AI 구성 실패는 독립적인 비-AI 초기화를 중단하지 않습니다.
+
+**English:** HTTP service assembly and scanner wiring use the shared six-field mapper `ai.ProviderConfigFromConfig`. AI client/service instances remain separate between HTTP and scanner to preserve concurrency isolation. Scanner AI configuration failure does not stop independent non-AI initialization.
+
 ---
 
 ## 4. HTTP 요청 플로우
@@ -563,10 +567,10 @@ flowchart TD
 ## 5. Graceful Shutdown
 
 **한국어:**
-`SIGINT` 또는 `SIGTERM` 수신 시 `waitForShutdownSignal()`이 해제되고 `runShutdown`이 5단계로 종료합니다: (1) `cancel()`로 root context 취소, (2) HTTP drain, (3) scanner 종료 대기, (4) WhatsApp/Telegram 연결 해제와 인메모리 플러시(병렬), (5) DB close. drain과 scanner 대기는 하나의 예산(31초)을 공유하며, 예산이 소진되거나 drain이 실패해도 Step 4–5는 항상 실행됩니다. `defer trace.Shutdown()`은 main() 반환 시 자동 실행됩니다.
+2026-11-03 기준 `runShutdown`은 root context 취소와 HTTP drain 뒤 scanner, boot 작업, 채널 lifecycle, Notion loop를 종료하고, Notion flush와 메모리 flush를 마친 뒤 DB를 닫습니다. 전체 종료는 단일 31초 예산으로 제한합니다. phase 오류나 timeout이 나면 뒤의 flush와 DB close를 실행하지 않고 종료 오류를 전파합니다. `defer trace.Shutdown()`은 main() 반환 시 자동 실행됩니다.
 
 **English:**
-On `SIGINT`/`SIGTERM`, `runShutdown` runs five ordered steps: (1) cancel the root context, (2) drain HTTP, (3) wait for the background scanner, (4) disconnect WhatsApp/Telegram and flush in-memory data concurrently, (5) close the DB last. Drain and scanner wait share one 31 s budget; steps 4–5 always run even if the budget expired or the drain failed. `defer trace.Shutdown()` fires automatically on `main()` return.
+On `SIGINT`/`SIGTERM`, `runShutdown` cancels the root context and drains HTTP, then joins scanner, boot, channel lifecycle, and Notion loop work before flushing Notion and in-memory data and closing the DB. The phases share one 31 s shutdown budget. A phase error or timeout skips later flush and DB close and is returned. `defer trace.Shutdown()` fires automatically on `main()` return.
 
 **자세한 시퀀스 다이어그램 및 단계별 WHY → [10-locking-and-concurrency.md](10-locking-and-concurrency.md#5-graceful-shutdown)**
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"message-consolidator/auth"
 	"message-consolidator/channels"
-	"message-consolidator/internal/safego"
 	"message-consolidator/logger"
 	"message-consolidator/services"
 	"message-consolidator/store"
@@ -23,7 +22,6 @@ type fixedCountResponse struct {
 	FixedCount int    `json:"fixed_count"`
 }
 
-var ScanFunc func(string, string)
 var FullScanFunc func()
 var (
 	scanMutex  sync.Mutex
@@ -38,14 +36,10 @@ func (a *API) HandleManualScan(w http.ResponseWriter, r *http.Request) {
 	}
 	logger.Debugf("[SCAN] manual scan triggered for %s (lang: %s)", email, lang)
 
-	if ScanFunc != nil {
-		go func() { //nolint:contextcheck // Async scan outlives the request; uses Background ctx by design.
-			defer safego.Recover("manual-scan")
-			ScanFunc(email, lang)
-			store.PersistAllScanMetadata(context.Background(), email)
-		}()
+	if a.ScanFunc == nil || !a.ScanFunc(r.Context(), email, lang) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
 	}
-
 	w.WriteHeader(http.StatusOK)
 }
 

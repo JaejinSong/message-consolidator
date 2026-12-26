@@ -322,6 +322,10 @@ Owns the active message feed, FTS search, archive, done-marking, batch delete/re
 | POST | `/api/tasks/translate-batch` | JIT 배치 번역 (cache-first) |
 | POST | `/api/subtasks/toggle` | 서브태스크 완료 토글 |
 
+**한국어:** 2026-11-03 기준 `/api/messages/done`와 `/api/subtasks/toggle`은 `{user, task}`를 반환합니다. `task`에는 완료 상태가 포함되며 원문은 제거하고 `has_original`만 보존합니다. 빈 이메일이나 요청 사용자와 소유자가 다른 task를 찾으면 fail-closed 처리합니다. 부모 완료 정책은 `TasksService`에서 결정하고, 부모 갱신 실패 시 경고를 기록한 뒤 subtask 변경 성공을 유지합니다.
+
+**English:** As of 2026-11-03, `/api/messages/done` and `/api/subtasks/toggle` return `{user, task}`. The task carries its completion state; original text is stripped and represented by `has_original`. Lookups with an empty email or a different task owner fail closed. `TasksService` owns the parent completion policy; if parent completion fails, the child update succeeds and the failure is logged.
+
 **의존:** `store.GetMessages` (캐시), `store.GetArchivedMessagesFiltered`, `services.TasksService`
 
 **아카이브 페이지네이션:** `?limit=` (기본 50, 최대 200) + `?offset=` (offset-based). FTS 검색 결과는 cursor 없이 full-match 반환.
@@ -379,6 +383,10 @@ Owns user profile retrieval, Slack alias auto-sync, personal/tenant alias CRUD, 
 **한국어:**
 
 수동 스캔 트리거, 내부(cron) 스캔 트리거, 전체 번역, 데이터 재분류, Gmail CC 복원, 캐시 무효화를 담당한다. `HandleInternalScan`은 JWT 인증 없이 `X-Internal-Secret` 헤더로만 인가된다 (cron 호출용).
+
+**한국어:** 2026-11-03부터 manual scan은 주입된 callback을 통해 scanner lifecycle admission/count에 등록합니다. callback이 없거나 admission이 닫혔거나 작업이 실패하면 503, 완료되면 200을 반환합니다. 종료 시 등록된 작업을 join합니다.
+
+**English:** Since 2026-11-03, manual scans register through an injected callback with scanner lifecycle admission/counting. A missing callback, closed admission, or failed scan returns 503; a successful scan returns 200. Shutdown joins registered scans.
 
 **English:**
 

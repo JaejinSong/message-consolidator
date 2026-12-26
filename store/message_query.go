@@ -39,7 +39,13 @@ func GetMessages(ctx context.Context, email string) ([]ConsolidatedMessage, erro
 // Why: Full invalidation — callers like MarkMessageDone change `done`, which flips the computed `is_archived` column,
 // moving the message between active and archive caches.
 func GetMessageByID(ctx context.Context, q Querier, email string, id MessageID) (ConsolidatedMessage, error) {
+	if email == "" {
+		return ConsolidatedMessage{}, sql.ErrNoRows
+	}
 	if msg, found := findMessageInCache(email, id); found {
+		if msg.UserEmail != email {
+			return ConsolidatedMessage{}, sql.ErrNoRows
+		}
 		return msg, nil
 	}
 	if q == nil {
@@ -50,7 +56,11 @@ func GetMessageByID(ctx context.Context, q Querier, email string, id MessageID) 
 	if err != nil {
 		return ConsolidatedMessage{}, err
 	}
-	return toConsolidatedFromByID(row), nil
+	msg := toConsolidatedFromByID(row)
+	if msg.UserEmail != email {
+		return ConsolidatedMessage{}, sql.ErrNoRows
+	}
+	return msg, nil
 }
 
 func findMessageInCache(email string, id MessageID) (ConsolidatedMessage, bool) {

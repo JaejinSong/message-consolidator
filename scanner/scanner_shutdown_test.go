@@ -15,7 +15,7 @@ func TestStartBackgroundScanner_ReturnsPromptlyWithoutBlocking(t *testing.T) {
 	returned := make(chan (<-chan struct{}), 1)
 
 	// Act
-	go func() { returned <- StartBackgroundScanner(ctx) }()
+	go func() { returned <- startBackgroundLoops(ctx, nil) }()
 
 	// Assert
 	select {
@@ -36,7 +36,7 @@ func TestStartBackgroundScanner_DoneStaysOpenWhileContextIsLive(t *testing.T) {
 	defer cancel()
 
 	// Act
-	done := StartBackgroundScanner(ctx)
+	done := startBackgroundLoops(ctx, nil)
 
 	// Assert
 	select {
@@ -51,7 +51,7 @@ func TestStartBackgroundScanner_DoneStaysOpenWhileContextIsLive(t *testing.T) {
 func TestStartBackgroundScanner_DoneClosesAfterContextCancel(t *testing.T) {
 	// Arrange
 	ctx, cancel := context.WithCancel(context.Background())
-	done := StartBackgroundScanner(ctx)
+	done := startBackgroundLoops(ctx, nil)
 
 	// Act
 	cancel()

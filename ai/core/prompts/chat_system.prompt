@@ -1,7 +1,7 @@
 ---
 name: chat_system
 version: 1.21.0
-deepseekModel: deepseek-v4.1-flash
+deepseekModel: deepseek-v4.1-flash:1214
 deepseekThinking: on
 ---
 [System Instruction]

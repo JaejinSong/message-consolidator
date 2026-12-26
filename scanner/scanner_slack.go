@@ -111,7 +111,9 @@ func scanSlack(ctx context.Context, users []store.User, wg *sync.WaitGroup) {
 
 	//Why: Forces immediate persistence of scan cursors after each cycle to prevent data loss or scan gaps in case of process termination.
 	for _, u := range users {
-		store.PersistAllScanMetadata(ctx, u.Email)
+		if err := store.PersistAllScanMetadata(ctx, u.Email); err != nil {
+			logger.Warnf("[SCAN] failed to persist scan metadata for %s: %v", u.Email, err)
+		}
 	}
 }
 
@@ -344,9 +346,8 @@ func dispatchOutgoingCompletionIfMine(ctx context.Context, sc *channels.SlackCli
 func dispatchSlackThreadedCompletion(ctx context.Context, sc *channels.SlackClient, u store.User, m types.RawMessage) {
 	room := sc.GetChannelName(m.ChannelID)
 	link := buildSlackLink(m)
-	dispatchCtx, cancel := detachedDispatchCtx(ctx)
-	go func(bgCtx context.Context, cancel context.CancelFunc, email string, raw types.RawMessage, room, link string) { // Why: goroutine outlives the parent scan ctx by design; bgCtx is passed in explicitly.
-		defer cancel()
+	startDetached(ctx, func(bgCtx context.Context) {
+		email, raw := u.Email, m
 		defer safego.Recover("slack-outgoing-completion")
 		if _, err := deps.completionSvc.ProcessPotentialCompletion(bgCtx, store.ConsolidatedMessage{
 			UserEmail: email, Source: store.SourceSlack,
@@ -359,7 +360,7 @@ func dispatchSlackThreadedCompletion(ctx context.Context, sc *channels.SlackClie
 		}); err != nil {
 			logger.Warnf("[SLACK] outgoing completion failed for %s: %v", email, err)
 		}
-	}(dispatchCtx, cancel, u.Email, m, room, link)
+	})
 }
 
 // dispatchSlackCrossChannelCompletion feeds a signal-bearing non-reply message
@@ -368,9 +369,8 @@ func dispatchSlackCrossChannelCompletion(ctx context.Context, sc *channels.Slack
 	room := sc.GetChannelName(m.ChannelID)
 	link := buildSlackLink(m)
 	fromMe := isFromUser(&u, m)
-	dispatchCtx, cancel := detachedDispatchCtx(ctx)
-	go func(bgCtx context.Context, cancel context.CancelFunc, email string, raw types.RawMessage, room, link string, fromMe bool) { // Why: goroutine outlives the parent scan ctx by design; bgCtx is passed in explicitly.
-		defer cancel()
+	startDetached(ctx, func(bgCtx context.Context) {
+		email, raw := u.Email, m
 		defer safego.Recover("slack-crosschannel-completion")
 		env := store.ConsolidatedMessage{
 			UserEmail: email, Source: store.SourceSlack,
@@ -390,7 +390,7 @@ func dispatchSlackCrossChannelCompletion(ctx context.Context, sc *channels.Slack
 		if _, err := deps.completionSvc.ProcessCrossChannelSignal(bgCtx, env); err != nil {
 			logger.Warnf("[SLACK] cross-channel completion failed for %s: %v", email, err)
 		}
-	}(dispatchCtx, cancel, u.Email, m, room, link, fromMe)
+	})
 }
 
 func processSlackCandidates(ctx context.Context, users []store.User, sc *channels.SlackClient, candidates map[string]map[string][]types.RawMessage, wg *sync.WaitGroup, tracker *slackHeldTracker) {

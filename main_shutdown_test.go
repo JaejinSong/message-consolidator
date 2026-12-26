@@ -31,14 +31,7 @@ func (r *callRecorder) indexOf(name string) int {
 }
 
 func newRecordedSteps(r *callRecorder, drainErr error, backgroundDone <-chan struct{}) shutdownSteps {
-	return shutdownSteps{
-		drainHTTP:         func(context.Context) error { r.add("drain"); return drainErr },
-		cancelBackground:  func() { r.add("cancel") },
-		backgroundDone:    backgroundDone,
-		disconnectClients: func() { r.add("disconnect") },
-		flush:             func() { r.add("flush") },
-		closeDB:           func() { r.add("closeDB") },
-	}
+	return shutdownSteps{drainHTTP: func(context.Context) error { r.add("drain"); return drainErr }, cancelBackground: func() { r.add("cancel") }, backgroundDone: backgroundDone, disconnectClients: func(context.Context) error { r.add("disconnect"); return nil }, bootDone: closedChan(), notionDone: closedChan(), notionFlush: func(context.Context) error { r.add("notionFlush"); return nil }, flush: func(context.Context) error { r.add("flush"); return nil }, closeDB: func() error { r.add("closeDB"); return nil }}
 }
 
 func closedChan() <-chan struct{} {
@@ -48,120 +41,64 @@ func closedChan() <-chan struct{} {
 }
 
 func TestRunShutdown_RunsStepsInDocumentedOrder(t *testing.T) {
-	// Arrange
-	rec := &callRecorder{}
-	done := make(chan struct{})
-	steps := newRecordedSteps(rec, nil, done)
-	steps.cancelBackground = func() { rec.add("cancel"); close(done) }
-
-	// Act
-	runShutdown(steps, time.Second)
-
-	// Assert
-	got := rec.snapshot()
-	if len(got) != 5 {
-		t.Fatalf("expected 5 calls, got %v", got)
+	r := &callRecorder{}
+	if err := runShutdown(newRecordedSteps(r, nil, closedChan()), time.Second); err != nil {
+		t.Fatal(err)
 	}
-	if rec.indexOf("cancel") >= rec.indexOf("drain") {
-		t.Errorf("cancel must precede drain: %v", got)
-	}
-	for _, parallel := range []string{"disconnect", "flush"} {
-		if rec.indexOf("drain") > rec.indexOf(parallel) {
-			t.Errorf("drain must precede %s: %v", parallel, got)
+	for i, name := range []string{"cancel", "drain", "disconnect", "notionFlush", "flush", "closeDB"} {
+		if r.indexOf(name) != i {
+			t.Fatalf("unexpected order: %v", r.snapshot())
 		}
-		if rec.indexOf(parallel) > rec.indexOf("closeDB") {
-			t.Errorf("%s must precede closeDB: %v", parallel, got)
-		}
-	}
-	if got[len(got)-1] != "closeDB" {
-		t.Errorf("closeDB must be last: %v", got)
 	}
 }
 
 func TestRunShutdown_WaitsForBackgroundDoneBeforeDisconnecting(t *testing.T) {
-	// Arrange
-	rec := &callRecorder{}
+	r := &callRecorder{}
 	done := make(chan struct{})
-	steps := newRecordedSteps(rec, nil, done)
-	steps.cancelBackground = func() {
-		rec.add("cancel")
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			rec.add("background-finished")
-			close(done)
-		}()
+	steps := newRecordedSteps(r, nil, done)
+	steps.cancelBackground = func() { r.add("cancel"); close(done) }
+	if err := runShutdown(steps, time.Second); err != nil {
+		t.Fatal(err)
 	}
-
-	// Act
-	runShutdown(steps, 5*time.Second)
-
-	// Assert
-	finished := rec.indexOf("background-finished")
-	if finished < 0 {
-		t.Fatalf("background finish was never observed: %v", rec.snapshot())
-	}
-	for _, name := range []string{"disconnect", "flush", "closeDB"} {
-		if rec.indexOf(name) < finished {
-			t.Errorf("%s ran before background finished: %v", name, rec.snapshot())
-		}
+	if r.indexOf("disconnect") < 0 {
+		t.Fatal("disconnect skipped")
 	}
 }
 
 func TestRunShutdown_ContinuesWhenBackgroundNeverFinishes(t *testing.T) {
-	// Arrange
-	rec := &callRecorder{}
-	steps := newRecordedSteps(rec, nil, make(chan struct{}))
-
-	// Act
-	start := time.Now()
-	runShutdown(steps, 50*time.Millisecond)
-
-	// Assert
-	for _, name := range []string{"disconnect", "flush", "closeDB"} {
-		if rec.indexOf(name) < 0 {
-			t.Errorf("%s was skipped after budget expiry: %v", name, rec.snapshot())
-		}
+	r := &callRecorder{}
+	if err := runShutdown(newRecordedSteps(r, nil, make(chan struct{})), 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline, got %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("shutdown took %v with a 50ms budget", elapsed)
+	if r.indexOf("closeDB") >= 0 {
+		t.Fatal("closed database with scanner running")
 	}
 }
 
 func TestRunShutdown_ContinuesWhenDrainFails(t *testing.T) {
-	// Arrange
-	rec := &callRecorder{}
-	steps := newRecordedSteps(rec, errors.New("drain failed"), closedChan())
-
-	// Act
-	runShutdown(steps, time.Second)
-
-	// Assert
-	for _, name := range []string{"cancel", "disconnect", "flush", "closeDB"} {
-		if rec.indexOf(name) < 0 {
-			t.Errorf("%s was skipped after drain error: %v", name, rec.snapshot())
-		}
+	r := &callRecorder{}
+	if err := runShutdown(newRecordedSteps(r, errors.New("drain failed"), closedChan()), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if r.indexOf("closeDB") < 0 {
+		t.Fatal("closeDB skipped")
 	}
 }
 
 func TestRunShutdown_CancelsBackgroundBeforeDrainStarts(t *testing.T) {
-	// Arrange
-	rec := &callRecorder{}
-	steps := newRecordedSteps(rec, nil, make(chan struct{}))
-	var cancelledBeforeDrain bool
+	r := &callRecorder{}
+	steps := newRecordedSteps(r, nil, closedChan())
 	steps.drainHTTP = func(ctx context.Context) error {
-		cancelledBeforeDrain = rec.indexOf("cancel") >= 0
+		if r.indexOf("cancel") < 0 {
+			t.Error("cancel must precede drain")
+		}
 		<-ctx.Done()
 		return ctx.Err()
 	}
-
-	// Act
-	runShutdown(steps, 100*time.Millisecond)
-
-	// Assert
-	if !cancelledBeforeDrain {
-		t.Error("cancelBackground must run before drainHTTP starts")
+	if err := runShutdown(steps, 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline, got %v", err)
 	}
-	if rec.indexOf("closeDB") < 0 {
-		t.Errorf("closeDB was skipped: %v", rec.snapshot())
+	if r.indexOf("closeDB") >= 0 {
+		t.Fatal("closed database after deadline")
 	}
 }

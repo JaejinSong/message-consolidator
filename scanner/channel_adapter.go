@@ -196,7 +196,7 @@ func triggerOutgoingCompletions(ctx context.Context, msgs []types.RawMessage, us
 	if _, ok := adapter.(driverCompletionOptOut); ok {
 		return
 	}
-	asyncCtx := context.WithoutCancel(ctx)
+	asyncCtx := ctx
 	var crossChannel []types.RawMessage
 	for _, m := range msgs {
 		switch completionDispatchKind(m, user, adapter) {
@@ -212,7 +212,8 @@ func triggerOutgoingCompletions(ctx context.Context, msgs []types.RawMessage, us
 }
 
 func dispatchThreadedCompletion(asyncCtx context.Context, m types.RawMessage, email, source, groupName string) {
-	go func(em, src, room string, r types.RawMessage) {
+	startDetached(asyncCtx, func(asyncCtx context.Context) {
+		em, src, room, r := email, source, groupName, m
 		defer safego.Recover("outgoing-completion-" + src)
 		if _, err := deps.completionSvc.ProcessPotentialCompletion(asyncCtx, store.ConsolidatedMessage{
 			UserEmail: em, Source: src, Room: room, ThreadID: r.ReplyToID,
@@ -221,14 +222,15 @@ func dispatchThreadedCompletion(asyncCtx context.Context, m types.RawMessage, em
 		}); err != nil {
 			logger.Warnf("[SCAN] %s: outgoing completion failed for %s: %v", src, room, err)
 		}
-	}(email, source, groupName, m)
+	})
 }
 
 // dispatchCrossChannelCompletions feeds signal-bearing non-reply messages to the
 // confirm-first cross-channel pipeline in one goroutine per room (not per message),
 // bounding goroutine fan-out when a room batch has many candidate messages.
 func dispatchCrossChannelCompletions(asyncCtx context.Context, msgs []types.RawMessage, user store.User, adapter ChannelAdapter, groupName string) {
-	go func(em, src, room string, batch []types.RawMessage) {
+	startDetached(asyncCtx, func(asyncCtx context.Context) {
+		em, src, room, batch := user.Email, adapter.Source(), groupName, msgs
 		defer safego.Recover("crosschannel-completion-" + src)
 		for _, r := range batch {
 			env := store.ConsolidatedMessage{
@@ -242,7 +244,7 @@ func dispatchCrossChannelCompletions(asyncCtx context.Context, msgs []types.RawM
 				logger.Warnf("[SCAN] %s: cross-channel completion failed for %s: %v", src, room, err)
 			}
 		}
-	}(user.Email, adapter.Source(), groupName, msgs)
+	})
 }
 
 func processChannelGroup(ctx context.Context, user store.User, aliases []string, roomKey, groupName string, group []types.RawMessage, gc *ai.AIClient, language string, wg *sync.WaitGroup, adapter ChannelAdapter) []store.MessageID {
