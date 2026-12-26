@@ -2,29 +2,21 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"message-consolidator/db"
 	"strings"
 )
 
 func MergeTasksWithTitle(ctx context.Context, email string, targetIDs []MessageID, destID MessageID, newTitle string) error {
-	err := RunInTx(ctx, func(tx *sql.Tx) error {
-		return mergeTasksInTx(ctx, tx, email, targetIDs, destID, newTitle)
+	return RunMessageTx(ctx, nil, email, func(qw Querier) error {
+		return mergeTasksInTx(ctx, qw, email, targetIDs, destID, newTitle)
 	})
-	if err != nil {
-		return err
-	}
-	// Why: Full invalidation — MergeTasks sets category='merged' on source tasks,
-	// which flips is_archived to 1, moving them from active to archive cache.
-	InvalidateCache(email)
-	return nil
 }
 
-func mergeTasksInTx(ctx context.Context, tx *sql.Tx, email string, targetIDs []MessageID, destID MessageID, newTitle string) error {
+func mergeTasksInTx(ctx context.Context, qw Querier, email string, targetIDs []MessageID, destID MessageID, newTitle string) error {
 	allIDs := append([]MessageID{}, targetIDs...)
 	allIDs = append(allIDs, destID)
-	msgs, err := GetMessagesByIDs(ctx, tx, email, allIDs)
+	msgs, err := GetMessagesByIDs(ctx, qw, email, allIDs)
 	if err != nil {
 		return err
 	}
@@ -46,7 +38,7 @@ func mergeTasksInTx(ctx context.Context, tx *sql.Tx, email string, targetIDs []M
 	}
 
 	history := buildMergeHistory(dest.Task, sources)
-	return applyMergeTransaction(ctx, tx, email, dest.Room, targetIDs, dest.ID, title, history)
+	return applyMergeTransaction(ctx, qw, email, dest.Room, targetIDs, dest.ID, title, history)
 }
 
 func toInt64List(ids []MessageID) []int64 {
@@ -82,8 +74,8 @@ func buildMergeHistory(oldTitle string, sources []ConsolidatedMessage) string {
 	return builder.String()
 }
 
-func applyMergeTransaction(ctx context.Context, tx *sql.Tx, email, room string, targetIDs []MessageID, destID MessageID, title, history string) error {
-	queries := db.New(tx)
+func applyMergeTransaction(ctx context.Context, qw Querier, email, room string, targetIDs []MessageID, destID MessageID, title, history string) error {
+	queries := db.New(qw)
 	if err := queries.UpdateTaskMergeComplete(ctx, db.UpdateTaskMergeCompleteParams{
 		Task:         nullString(title),
 		OriginalText: nullString(history),

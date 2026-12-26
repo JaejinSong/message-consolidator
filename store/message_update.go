@@ -48,7 +48,7 @@ func checkTitleChange(ctx context.Context, qw Querier, email string, id MessageI
 }
 
 func updateMessageWithTitleInvalidation(ctx context.Context, q Querier, email string, id MessageID, title sql.NullString, update func(Querier) error) error {
-	return withMessageTitleTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		changed, skip, err := checkTitleChange(ctx, qw, email, id, title)
 		if err != nil {
 			return err
@@ -64,31 +64,8 @@ func updateMessageWithTitleInvalidation(ctx context.Context, q Querier, email st
 				return err
 			}
 		}
-		InvalidateCache(email)
 		return nil
 	})
-}
-
-func withMessageTitleTx(ctx context.Context, q Querier, update func(Querier) error) error {
-	if q == nil {
-		return RunInTx(ctx, func(tx *sql.Tx) error { return update(tx) })
-	}
-	conn, ok := q.(*sql.DB)
-	if !ok {
-		return update(q)
-	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin message title transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }() // Why: Deferred rollback safety net; the explicit Commit overrides on success.
-	if err := update(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit message title transaction: %w", err)
-	}
-	return nil
 }
 
 // CompletionCandidate is a confirm-first signal that an incoming cross-channel
@@ -111,14 +88,13 @@ func AddCompletionCandidate(ctx context.Context, q Querier, email string, id Mes
 	if err != nil {
 		return fmt.Errorf("marshal completion candidate: %w", err)
 	}
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		const stmt = `UPDATE messages
 			SET metadata = json_set(COALESCE(NULLIF(metadata, ''), '{}'), '$.` + metaKeyCompletionCandidate + `', json(?))
 			WHERE id = ? AND user_email = ?`
 		if _, err := qw.ExecContext(ctx, stmt, string(payload), int64(id), email); err != nil {
 			return err
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -129,7 +105,7 @@ func AddCompletionCandidate(ctx context.Context, q Querier, email string, id Mes
 // surfacing the candidate, and must not resurface the same source_link later
 // (see WasCandidateDismissed).
 func DismissCompletionCandidate(ctx context.Context, q Querier, email string, id MessageID) error {
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		const stmt = `UPDATE messages SET metadata = json_set(
 				json_remove(COALESCE(NULLIF(metadata, ''), '{}'), '$.` + metaKeyCompletionCandidate + `'),
 				'$.` + metaKeyCompletionDismissedSource + `', json_extract(COALESCE(NULLIF(metadata, ''), '{}'), '$.` + metaKeyCompletionCandidate + `.source_link'),
@@ -140,7 +116,6 @@ func DismissCompletionCandidate(ctx context.Context, q Querier, email string, id
 		if _, err := qw.ExecContext(ctx, stmt, dismissedAt, int64(id), email); err != nil {
 			return err
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -202,12 +177,11 @@ const markDoneSetSQL = `UPDATE messages
 // UpdateMessageDetails cannot express the json_remove; a task explicitly marked
 // done should not keep surfacing a stale confirm-first suggestion.
 func markMessageDoneTrue(ctx context.Context, q Querier, email string, id MessageID) error {
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		const stmt = markDoneSetSQL + ` WHERE id = ? AND user_email = ?`
 		if _, err := qw.ExecContext(ctx, stmt, time.Now(), int64(id), email); err != nil {
 			return err
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -219,7 +193,7 @@ func markMessageDoneTrue(ctx context.Context, q Querier, email string, id Messag
 // violated. Raw SQL is the cleanest expression here since sqlc cannot represent
 // "set NULL".
 func unmarkMessageDone(ctx context.Context, q Querier, email string, id MessageID) error {
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		const stmt = `UPDATE messages
 			SET done = 0, completed_at = NULL,
 			    metadata = json_remove(COALESCE(NULLIF(metadata, ''), '{}'), '$.` + metaKeyCompletionCandidate + `'),
@@ -228,7 +202,6 @@ func unmarkMessageDone(ctx context.Context, q Querier, email string, id MessageI
 		if _, err := qw.ExecContext(ctx, stmt, int64(id), email); err != nil {
 			return err
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -313,7 +286,7 @@ func UpdateSubtaskStatus(ctx context.Context, q Querier, email string, id Messag
 		return fmt.Errorf("subtask %d of task %d not found or not owned", subtaskIndex, id)
 	}
 
-	InvalidateCache(email)
+	invalidateAfterWrite(q, email)
 	return nil
 }
 
@@ -321,7 +294,7 @@ func MarkMessageDoneIfAllSubtasksDone(ctx context.Context, q Querier, email stri
 	if _, err := q.ExecContext(ctx, closeParentIfAllSubtasksDoneSQL, time.Now(), int64(id), email); err != nil {
 		return fmt.Errorf("close parent after subtasks: %w", err)
 	}
-	InvalidateCache(email)
+	invalidateAfterWrite(q, email)
 	return nil
 }
 
@@ -337,10 +310,11 @@ func UpdateSubtasks(ctx context.Context, q Querier, email string, id MessageID, 
 		ID:        int64(id),
 		UserEmail: nullString(email),
 	})
-	if err == nil {
-		InvalidateCacheActive(email)
+	if err != nil {
+		return fmt.Errorf("update subtasks: %w", err)
 	}
-	return err
+	invalidateAfterWrite(q, email)
+	return nil
 }
 
 func UpdateMessageCategory(ctx context.Context, q Querier, email string, id MessageID, category string) error {
@@ -359,7 +333,7 @@ func UpdateTaskAssignee(ctx context.Context, q Querier, email string, id Message
 // Why (Phase J Path B): @mention reassignment must bump assigned_at to the trigger message's envelope
 // timestamp. Splitting into two separate updates is racy and leaves stale assigned_at on intermediate reads.
 func UpdateTaskAssigneeAndAssignedAt(ctx context.Context, q Querier, email string, id MessageID, assignee string, assignedAt time.Time) error {
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		if err := db.New(qw).UpdateTaskAssigneeAndAssignedAt(ctx, db.UpdateTaskAssigneeAndAssignedAtParams{
 			ID:         int64(id),
 			UserEmail:  nullString(email),
@@ -368,7 +342,6 @@ func UpdateTaskAssigneeAndAssignedAt(ctx context.Context, q Querier, email strin
 		}); err != nil {
 			return err
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -380,8 +353,8 @@ func UpdateTaskAssigneesBatch(ctx context.Context, email string, updates map[Mes
 		return nil
 	}
 
-	err := RunInTx(ctx, func(tx *sql.Tx) error {
-		queries := db.New(tx)
+	return RunMessageTx(ctx, nil, email, func(qw Querier) error {
+		queries := db.New(qw)
 		for id, assignee := range updates {
 			err := queries.UpdateMessageDetails(ctx, db.UpdateMessageDetailsParams{
 				Assignee:  nullString(assignee),
@@ -394,11 +367,6 @@ func UpdateTaskAssigneesBatch(ctx context.Context, email string, updates map[Mes
 		}
 		return nil
 	})
-
-	if err == nil {
-		InvalidateCacheActive(email)
-	}
-	return err
 }
 
 // Why: an empty title would blank the task, so degrade to append-only.
@@ -414,8 +382,7 @@ func UpdateTaskFullAppend(ctx context.Context, q Querier, email, room string, id
 	if strings.TrimSpace(newTask) == "" {
 		return appendOriginalTextOnly(ctx, q, email, room, id, newOriginalText)
 	}
-	updated := false
-	err := withMessageTitleTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		row, found, err := getMessageForUpdate(ctx, qw, id)
 		if err != nil {
 			return err
@@ -437,13 +404,8 @@ func UpdateTaskFullAppend(ctx context.Context, q Querier, email, room string, id
 				return err
 			}
 		}
-		updated = true
 		return nil
 	})
-	if err == nil && updated {
-		InvalidateCacheActive(email)
-	}
-	return err
 }
 
 func AppendOriginalText(ctx context.Context, q Querier, email, room string, id MessageID, text string) error {
@@ -453,10 +415,11 @@ func AppendOriginalText(ctx context.Context, q Querier, email, room string, id M
 		UserEmail:    nullString(email),
 		Room:         nullString(room),
 	})
-	if err == nil {
-		InvalidateCacheActive(email)
+	if err != nil {
+		return fmt.Errorf("append original text: %w", err)
 	}
-	return err
+	invalidateAfterWrite(q, email)
+	return nil
 }
 
 func UpdateTaskSourceChannels(ctx context.Context, q Querier, email string, id MessageID, channels []string) error {
@@ -466,31 +429,31 @@ func UpdateTaskSourceChannels(ctx context.Context, q Querier, email string, id M
 	})
 }
 
-func batchMsgOp(email string, ids []MessageID, op func([]int64) error) error {
+func batchMsgOp(q Querier, email string, ids []MessageID, op func([]int64) error) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	if err := op(toInt64List(ids)); err != nil {
 		return err
 	}
-	InvalidateCache(email)
+	invalidateAfterWrite(q, email)
 	return nil
 }
 
 func DeleteMessages(ctx context.Context, q Querier, email string, ids []MessageID) error {
-	return batchMsgOp(email, ids, func(i64 []int64) error {
+	return batchMsgOp(q, email, ids, func(i64 []int64) error {
 		return db.New(q).DeleteMessages(ctx, db.DeleteMessagesParams{UserEmail: nullString(email), Ids: i64})
 	})
 }
 
 func HardDeleteMessages(ctx context.Context, q Querier, email string, ids []MessageID) error {
-	return batchMsgOp(email, ids, func(i64 []int64) error {
+	return batchMsgOp(q, email, ids, func(i64 []int64) error {
 		return db.New(q).HardDeleteMessages(ctx, db.HardDeleteMessagesParams{UserEmail: nullString(email), Ids: i64})
 	})
 }
 
 func RestoreMessages(ctx context.Context, q Querier, email string, ids []MessageID) error {
-	return batchMsgOp(email, ids, func(i64 []int64) error {
+	return batchMsgOp(q, email, ids, func(i64 []int64) error {
 		return db.New(q).RestoreMessages(ctx, db.RestoreMessagesParams{UserEmail: nullString(email), Ids: i64})
 	})
 }
@@ -503,10 +466,18 @@ func RenameRoom(ctx context.Context, email, source, oldRoom, newRoom string) (in
 	if email == "" || source == "" || oldRoom == "" || newRoom == "" || oldRoom == newRoom {
 		return 0, nil
 	}
-	return db.New(GetDB()).RenameRoom(ctx, db.RenameRoomParams{
+	moved, err := db.New(GetDB()).RenameRoom(ctx, db.RenameRoomParams{
 		Room:      nullString(newRoom),
 		UserEmail: nullString(email),
 		Source:    nullString(source),
 		Room_2:    nullString(oldRoom),
 	})
+	if err != nil {
+		return 0, fmt.Errorf("rename room: %w", err)
+	}
+	// Why: the scan path calls this for every active room, so a no-op must not drop the caches.
+	if moved > 0 {
+		InvalidateCache(email)
+	}
+	return moved, nil
 }

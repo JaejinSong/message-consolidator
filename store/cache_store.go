@@ -62,6 +62,9 @@ var (
 	// cacheGen counts invalidations per user so an in-flight refresh can detect it raced one. Guarded by cacheMu.
 	cacheGen = make(map[string]uint64)
 
+	// cacheEpoch counts invalidations of every user at once, including users absent from cacheGen. Guarded by cacheMu.
+	cacheEpoch uint64
+
 	// refreshPublishHook runs between a refresh query and its publish; nil in production.
 	refreshPublishHook func()
 )
@@ -173,6 +176,11 @@ func buildArchiveMessages(rows []db.RefreshCacheArchiveRow, resolver map[string]
 	return msgs
 }
 
+// Why: both counters only grow, so an unchanged sum means neither kind of invalidation happened.
+func cacheGenerationLocked(email string) uint64 {
+	return cacheGen[email] + cacheEpoch
+}
+
 // RefreshCache reloads only the active message cache for a user.
 // Contact resolution is performed in Go to avoid expensive view JOINs.
 func RefreshCache(ctx context.Context, email string) error {
@@ -180,7 +188,7 @@ func RefreshCache(ctx context.Context, email string) error {
 	defer cancel()
 
 	cacheMu.RLock()
-	gen := cacheGen[email]
+	gen := cacheGenerationLocked(email)
 	cacheMu.RUnlock()
 
 	resolver, err := BuildContactResolver(ctx, email)
@@ -202,7 +210,7 @@ func RefreshCache(ctx context.Context, email string) error {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	// Why: An invalidation landed after the query; publishing would resurrect stale data as valid.
-	if cacheGen[email] != gen {
+	if cacheGenerationLocked(email) != gen {
 		return nil
 	}
 	messageCache[email] = newActive
@@ -218,7 +226,7 @@ func RefreshArchiveCache(ctx context.Context, email string) error {
 	defer cancel()
 
 	cacheMu.RLock()
-	gen := cacheGen[email]
+	gen := cacheGenerationLocked(email)
 	cacheMu.RUnlock()
 
 	resolver, err := BuildContactResolver(ctx, email)
@@ -238,7 +246,7 @@ func RefreshArchiveCache(ctx context.Context, email string) error {
 	}
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
-	if cacheGen[email] != gen {
+	if cacheGenerationLocked(email) != gen {
 		return nil
 	}
 	archiveCache[email] = newArchive
@@ -299,6 +307,17 @@ func InvalidateCache(email string) {
 	delete(archiveInitialized, email)
 }
 
+func invalidateAllCaches() {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	cacheEpoch++
+	messageCache = make(map[string][]ConsolidatedMessage)
+	archiveCache = make(map[string][]ConsolidatedMessage)
+	knownTS = make(map[string]map[string]bool)
+	cacheInitialized = make(map[string]bool)
+	archiveInitialized = make(map[string]bool)
+}
+
 func ArchiveOldTasks(ctx context.Context) error {
 	archiveMu.Lock()
 	defer archiveMu.Unlock()
@@ -326,6 +345,8 @@ func ArchiveOldTasks(ctx context.Context) error {
 	lastArchiveTime = time.Now()
 
 	if rows > 0 {
+		// Why: the bulk update spans all users, and a refresh that started before it must not publish.
+		invalidateAllCaches()
 		_ = RefreshAllCaches(ctx)
 	}
 	return nil

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestRunTaskTx_CommitFailurePreservesDataAndCache(t *testing.T) {
+func TestRunMessageTx_CommitFailurePreservesDataAndCache(t *testing.T) {
 	ctx := context.Background()
 	store.ResetForTest()
 	store.TestDSN = "file:" + filepath.Join(t.TempDir(), "commit-failure.db") + "?_pragma=busy_timeout(10000)"
@@ -27,7 +27,7 @@ func TestRunTaskTx_CommitFailurePreservesDataAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	err = runTaskTx(ctx, store.GetDB(), email, func(q store.Querier) error {
+	err = store.RunMessageTx(ctx, store.GetDB(), email, func(q store.Querier) error {
 		if err := store.MarkMessageDone(ctx, q, email, id, true); err != nil {
 			return err
 		}

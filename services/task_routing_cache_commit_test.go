@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestRunTaskTx_CommitInvalidatesPreCommitRefresh(t *testing.T) {
+func TestRunMessageTx_CommitInvalidatesPreCommitRefresh(t *testing.T) {
 	ctx := context.Background()
 	store.ResetForTest()
 	store.TestDSN = "file:" + filepath.Join(t.TempDir(), "cache.db") + "?_pragma=busy_timeout(10000)"
@@ -35,7 +35,7 @@ func TestRunTaskTx_CommitInvalidatesPreCommitRefresh(t *testing.T) {
 	if _, err := store.GetDB().ExecContext(ctx, "UPDATE messages SET task = ? WHERE id = ?", "changed", otherID); err != nil {
 		t.Fatal(err)
 	}
-	err = runTaskTx(ctx, store.GetDB(), email, func(q store.Querier) error {
+	err = store.RunMessageTx(ctx, store.GetDB(), email, func(q store.Querier) error {
 		if err := store.MarkMessageDone(ctx, q, email, id, true); err != nil {
 			return err
 		}
@@ -64,7 +64,7 @@ func TestRunTaskTx_CommitInvalidatesPreCommitRefresh(t *testing.T) {
 	}
 }
 
-func TestRunTaskTx_RollbackPreservesData(t *testing.T) {
+func TestRunMessageTx_RollbackPreservesData(t *testing.T) {
 	ctx := context.Background()
 	store.ResetForTest()
 	store.TestDSN = "file:" + filepath.Join(t.TempDir(), "rollback.db") + "?_pragma=busy_timeout(10000)"
@@ -79,7 +79,7 @@ func TestRunTaskTx_RollbackPreservesData(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	sentinel := errors.New("rollback")
-	err = runTaskTx(ctx, store.GetDB(), email, func(q store.Querier) error {
+	err = store.RunMessageTx(ctx, store.GetDB(), email, func(q store.Querier) error {
 		if err := store.MarkMessageDone(ctx, q, email, id, true); err != nil {
 			return err
 		}
@@ -96,7 +96,7 @@ func TestRunTaskTx_RollbackPreservesData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runTaskTx(ctx, tx, email, func(q store.Querier) error { return store.MarkMessageDone(ctx, q, email, id, true) }); err != nil {
+	if err := store.RunMessageTx(ctx, tx, email, func(q store.Querier) error { return store.MarkMessageDone(ctx, q, email, id, true) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Rollback(); err != nil {
