@@ -14,6 +14,10 @@ func ListCorrectionObservations(ctx context.Context, userEmail, status string) (
 	if err != nil {
 		return nil, fmt.Errorf("list correction observations: %w", err)
 	}
+	// Why: a nil slice encodes as JSON null, which the client cannot iterate.
+	if rows == nil {
+		return []db.CorrectionObservation{}, nil
+	}
 	return rows, nil
 }
 
@@ -24,6 +28,10 @@ func ListLearnedExamples(ctx context.Context, userEmail string, limit int64) ([]
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list learned examples: %w", err)
+	}
+	// Why: a nil slice encodes as JSON null, which the client cannot iterate.
+	if rows == nil {
+		return []db.LearnedExample{}, nil
 	}
 	return rows, nil
 }

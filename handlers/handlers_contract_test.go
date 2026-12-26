@@ -160,8 +160,8 @@ func TestContract_ObservationsAndExamples(t *testing.T) {
 	api := &API{}
 	for _, h := range []http.HandlerFunc{api.HandleListObservations, api.HandleListLearnedExamples} {
 		rr := callContract(t, h, email, http.MethodGet, "/api/learning", "")
-		if rr.Code != http.StatusOK || rr.Body.String() != "null" {
-			t.Errorf("empty list: got %d %s; want 200 null", rr.Code, rr.Body.String())
+		if rr.Code != http.StatusOK || rr.Body.String() != "[]" {
+			t.Errorf("empty list: got %d %s; want 200 []", rr.Code, rr.Body.String())
 		}
 	}
 
@@ -190,14 +190,14 @@ func TestContract_ObservationsAndExamples(t *testing.T) {
 
 	body := `{"id":` + string(rows[0]["id"]) + `}`
 	callContract(t, api.HandleDeleteLearnedExample, "other@test.com", http.MethodPost, "/api/learning", body)
-	if got := callContract(t, api.HandleListLearnedExamples, email, http.MethodGet, "/api/learning", "").Body.String(); got == "null" {
+	if got := callContract(t, api.HandleListLearnedExamples, email, http.MethodGet, "/api/learning", "").Body.String(); got == "[]" {
 		t.Error("another user deleted the example")
 	}
 	rr = callContract(t, api.HandleDeleteLearnedExample, email, http.MethodPost, "/api/learning", body)
 	if rr.Code != http.StatusOK || rr.Body.Len() != 0 {
 		t.Errorf("delete: got %d %s", rr.Code, rr.Body.String())
 	}
-	if got := callContract(t, api.HandleListLearnedExamples, email, http.MethodGet, "/api/learning", "").Body.String(); got != "null" {
+	if got := callContract(t, api.HandleListLearnedExamples, email, http.MethodGet, "/api/learning", "").Body.String(); got != "[]" {
 		t.Errorf("example not deleted: %s", got)
 	}
 }
