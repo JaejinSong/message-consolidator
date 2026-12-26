@@ -194,6 +194,26 @@ func (s *TasksService) HandleTaskCompletion(ctx context.Context, email string, t
 	return store.MarkMessageDone(ctx, store.GetDB(), email, taskID, done)
 }
 
+// CompleteTaskFromDashboard is HandleTaskCompletion plus correction learning for an
+// unedited completion. Why: Slack completions call HandleTaskCompletion directly and
+// do not feed learning; keep the two entry points distinct.
+func (s *TasksService) CompleteTaskFromDashboard(ctx context.Context, email string, taskID store.MessageID, done bool) error {
+	if err := s.HandleTaskCompletion(ctx, email, taskID, done); err != nil {
+		return err
+	}
+	if !done {
+		return nil
+	}
+	msg, err := store.GetMessageByID(ctx, store.GetDB(), email, taskID)
+	if err != nil {
+		// Why: the completion is already committed; a read failure must not fail it.
+		logger.Warnf("[LEARNING] load message after completion for %s: %v", email, err)
+		return nil
+	}
+	RecordUneditedCompletion(ctx, email, msg)
+	return nil
+}
+
 func (s *TasksService) ToggleSubtask(ctx context.Context, email string, id store.MessageID, index int, done bool) error {
 	q := store.GetDB()
 	if err := store.UpdateSubtaskStatus(ctx, q, email, id, index, done); err != nil {
