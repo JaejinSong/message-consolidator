@@ -364,9 +364,10 @@ R1–R6 작업 트리의 스냅샷(`86a10e1`) 위에서 다섯 브랜치를 병�
 
 확인하지 못한 것: 브라우저 동작, 실제 프로세스에 SIGTERM을 보낸 종료, `test.yml`의 GitHub 실행, `-tags regression` 테스트, 운영 Turso 쓰기.
 
+`deploy.sh`는 백엔드 컨테이너를 `docker stop -t 60`으로 정상 종료한 뒤 삭제하도록 바꿨습니다. 실제 배포로는 확인하지 않았습니다.
+
 ### Open
 
-- `deploy.sh`의 `docker rm -f`가 종료 절차를 건너뜁니다.
 - `CompletionService`의 신규 추출 fallback은 저장에 실패해도 처리됨을 반환합니다.
 - Telegram·LINE은 저장 실패를 재시도하지 못합니다.
 - 연락처 저장 고루틴 3곳은 종료 시 대기하지 않습니다.

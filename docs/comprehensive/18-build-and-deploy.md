@@ -497,13 +497,14 @@ upload_via_tar .env.vps docker-compose.yml [Caddyfile]
 SSH_OPTS="-o ControlMaster=auto -o ControlPath=~/.ssh/control-%C -o ControlPersist=10m"
 
 # 서비스별 병렬 배포: BE / FE / Caddy 체인이 독립 백그라운드 프로세스로 실행
+sudo docker stop -t 60 message-consolidator-backend 2>/dev/null || true
 sudo docker rm -f message-consolidator-backend 2>/dev/null || true
 sudo docker compose up -d --force-recreate backend
 ```
 
 **`docker rm -f` 먼저 실행하는 이유:** compose 외부에서 생성된 고아 컨테이너가 `--force-recreate` 단독으로는 정리되지 않는 경우를 처리한다.
 
-**알려진 문제 (Open):** `docker rm -f`는 SIGKILL로 즉시 종료하므로 `stop_grace_period`와 graceful shutdown이 적용되지 않는다. 진행 중인 작업과 메모리에만 있는 데이터가 유실될 수 있다. 앞에 `docker stop -t 60`을 넣으면 해결되며 아직 적용하지 않았다.
+**`docker stop -t 60`을 그 앞에 두는 이유:** `docker rm -f`는 SIGKILL로 즉시 종료하므로, 먼저 SIGTERM을 보내 graceful shutdown(31초 예산)을 끝내게 한다. 60초는 `stop_grace_period: 1m`과 같은 값이다. 이미 종료했거나 없는 컨테이너는 그대로 다음 단계로 넘어간다.
 
 **백엔드 시작 대기:** `docker logs | grep -qi 'startup complete'`를 0.5초 간격으로 최대 60초 폴링한다. FE/Caddy 배포와 병렬 실행되므로 대기 시간이 전체 배포 시간에 추가되지 않는다.
 

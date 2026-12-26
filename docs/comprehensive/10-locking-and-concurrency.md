@@ -357,7 +357,6 @@ func waitForShutdownSignal() {
 
 ### 5.5 알려진 한계
 
-- `deploy.sh`는 `docker rm -f`로 컨테이너를 강제 종료하므로, 이 스크립트로 배포할 때는 위 종료 절차가 실행되지 않습니다(Open).
 - 연락처 저장 고루틴 3곳(`channels/whatsapp_ingest.go` 2곳, `channels/telegram_ingest.go` 1곳)은 소유자가 없어 종료 시 대기하지 않습니다(Open).
 - shutdown phase timeout/error 시 후속 flush 및 DB close가 생략되고, 프로세스가 강제로 종료되면 무손실은 보장되지 않습니다. detached scanner 작업의 개별 상한(293초)은 전체 31초 종료 예산보다 길 수 있습니다.
 

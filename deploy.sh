@@ -190,7 +190,8 @@ if $BUILD_BE; then
         say_blue "==> Deploying Backend Container..."
         # Why: Pre-remove handles orphan containers created outside compose context;
         # --force-recreate alone fails when the container wasn't tracked by this compose project.
-        run_step "BE: Deploy" ${SSH_CMD} "cd ${VPS_PATH} && sudo docker rm -f message-consolidator-backend 2>/dev/null || true && sudo docker compose up -d --force-recreate backend"
+        # Why: rm -f sends SIGKILL, so stop first; 60s matches stop_grace_period and covers the app's 31s shutdown budget.
+        run_step "BE: Deploy" ${SSH_CMD} "cd ${VPS_PATH} && sudo docker stop -t 60 message-consolidator-backend 2>/dev/null || true && sudo docker rm -f message-consolidator-backend 2>/dev/null || true && sudo docker compose up -d --force-recreate backend"
         # Why: Poll readiness inline so chain_fe (still running) absorbs the wait, and
         # the time becomes a visible PASS line instead of invisible post-deploy delay.
         # Why: sleep 0.5 (vs 2) lifts polling round-up cost by 4x — same 60s budget,
