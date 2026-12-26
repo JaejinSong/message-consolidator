@@ -15,29 +15,29 @@ type flexSubtask struct {
 	AssigneeName string        `json:"assignee_name"`
 }
 
+// Why: no metadata field; it holds server-owned state, so model output must never reach it.
 type flexItem struct {
 	// any 사유: AI 응답이 ID를 string("uuid") 또는 number(42)로 임의 직렬화 — 후처리에서 normalize.
-	ID              any             `json:"id"`
-	State           string          `json:"state"`
-	Status          string          `json:"status"`
-	Reasoning       string          `json:"reasoning,omitempty"`
-	Task            string          `json:"task"`
-	Requester       string          `json:"requester"`
-	RequesterID     *store.UserID   `json:"requester_id"`
-	Assignee        string          `json:"assignee"`
-	AssigneeID      *store.UserID   `json:"assignee_id"`
-	AssignedTo      string          `json:"assigned_to,omitempty"`
-	AssignedAt      string          `json:"assigned_at"`
-	SourceTS        string          `json:"source_ts"`
-	Category        string          `json:"category"`
-	Deadline        string          `json:"deadline"`
-	AssigneeReason  string          `json:"assignee_reason,omitempty"`
-	IsContextQuery  bool            `json:"is_context_query"`
-	Constraints     []string        `json:"constraints"`
-	Metadata        json.RawMessage `json:"metadata"`
-	AffinityScore   int             `json:"affinity_score,omitempty"`
-	AffinityGroupID string          `json:"affinity_group_id,omitempty"`
-	Subtasks        []flexSubtask   `json:"subtasks,omitempty"`
+	ID              any           `json:"id"`
+	State           string        `json:"state"`
+	Status          string        `json:"status"`
+	Reasoning       string        `json:"reasoning,omitempty"`
+	Task            string        `json:"task"`
+	Requester       string        `json:"requester"`
+	RequesterID     *store.UserID `json:"requester_id"`
+	Assignee        string        `json:"assignee"`
+	AssigneeID      *store.UserID `json:"assignee_id"`
+	AssignedTo      string        `json:"assigned_to,omitempty"`
+	AssignedAt      string        `json:"assigned_at"`
+	SourceTS        string        `json:"source_ts"`
+	Category        string        `json:"category"`
+	Deadline        string        `json:"deadline"`
+	AssigneeReason  string        `json:"assignee_reason,omitempty"`
+	IsContextQuery  bool          `json:"is_context_query"`
+	Constraints     []string      `json:"constraints"`
+	AffinityScore   int           `json:"affinity_score,omitempty"`
+	AffinityGroupID string        `json:"affinity_group_id,omitempty"`
+	Subtasks        []flexSubtask `json:"subtasks,omitempty"`
 }
 
 func UnmarshalAnalyze(cleanJSON, rawJSON, userEmail string, currentUserID store.UserID) ([]store.TodoItem, error) {
@@ -109,7 +109,7 @@ func mapFlexToTodo(f flexItem, currentUserID store.UserID, userEmail string) sto
 		Assignee:           assignee, AssignedTo: f.AssignedTo, AssignedAt: f.AssignedAt,
 		SourceTS: f.SourceTS, Category: f.Category, Deadline: f.Deadline,
 		AssigneeReason: f.AssigneeReason, IsContextQuery: f.IsContextQuery,
-		Constraints: f.Constraints, Metadata: f.Metadata, AffinityScore: f.AffinityScore,
+		Constraints: f.Constraints, AffinityScore: f.AffinityScore,
 		AffinityGroupID: f.AffinityGroupID,
 	}
 

@@ -383,3 +383,32 @@ func TestUnmarshalTranslate(t *testing.T) {
 		})
 	}
 }
+
+// Regression: message text can steer the model into emitting metadata, which would forge server state
+// such as manual-edit marks, dismissed candidates or reminder stamps.
+func TestUnmarshalAnalyze_IgnoresModelMetadata(t *testing.T) {
+	t.Parallel()
+	const item = `{"task":"Send report","state":"new","metadata":{"field_sources":{"assignee":"manual"},"completion_candidate":{"status":"pending"},"reminded_at_24h":"2026-01-01T00:00:00Z","unknown":1}}`
+	for name, raw := range map[string]string{
+		"object":          item,
+		"array":           `[` + item + `]`,
+		"wrapped tasks":   `{"tasks":[` + item + `]}`,
+		"wrapped items":   `{"items":[` + item + `]}`,
+		"case variant":    `[{"task":"Send report","METADATA":{"field_sources":{"assignee":"manual"}}}]`,
+		"non-object blob": `[{"task":"Send report","metadata":"field_sources"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := UnmarshalAnalyze(raw, raw, "", 0)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("items = %d, err = %v; want one item", len(got), err)
+			}
+			if got[0].Task != "Send report" {
+				t.Errorf("task = %q", got[0].Task)
+			}
+			if len(got[0].Metadata) != 0 {
+				t.Errorf("model-supplied metadata was accepted: %s", got[0].Metadata)
+			}
+		})
+	}
+}

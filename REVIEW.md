@@ -369,6 +369,8 @@ R1–R6 작업 트리의 스냅샷(`86a10e1`) 위에서 다섯 브랜치를 병�
 - 문장 중간의 `>`가 인용문으로 분리됨 → callout의 `start` 훅 제거
 - `#learningTab` 링크가 0.5초 뒤 받은 업무 탭으로 바뀜 → 해시로 연 탭 유지
 
+AI가 만든 `metadata`가 서버 전용 키(`field_sources`, `completion_candidate` 등)를 위조할 수 있던 문제도 막았습니다. 프롬프트가 요구하지 않고 운영 DB에도 AI가 만든 키가 없어(2026-12-26 조회), 응답 파서에서 필드를 받지 않습니다.
+
 확인하지 못한 것: 채널 실연결과 실제 AI 응답, 작업이 진행 중일 때의 종료, `test.yml`의 GitHub 실행, `-tags regression` 테스트, 운영 Turso 쓰기.
 
 `deploy.sh`는 백엔드 컨테이너를 `docker stop -t 60`으로 정상 종료한 뒤 삭제하도록 바꿨습니다. 실제 배포로는 확인하지 않았습니다.
@@ -378,7 +380,6 @@ R1–R6 작업 트리의 스냅샷(`86a10e1`) 위에서 다섯 브랜치를 병�
 - `CompletionService`의 신규 추출 fallback은 저장에 실패해도 처리됨을 반환합니다.
 - Telegram·LINE은 저장 실패를 재시도하지 못합니다.
 - 연락처 저장 고루틴 3곳은 종료 시 대기하지 않습니다.
-- AI가 만든 `metadata`가 서버 전용 키 검사 없이 저장됩니다(정적 확인, 재현하지 않음).
 - `channels/gmail_scan.go`가 `services`를 import합니다.
 - `services/daily_digest_service.go`가 `SelectStalled` 오류를 무시합니다.
 - `lint.yml`은 Go 1.25, `go.mod`는 1.26.0입니다.
