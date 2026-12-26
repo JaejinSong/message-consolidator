@@ -68,7 +68,7 @@ func snapshotAIOriginal(p *TaskBuildParams) {
 
 // guardCategory enforces the closed AI extraction category set (G1) and normalizes
 // casing so a valid-but-lowercase category matches the upper-case convention used by
-// the PATCH path (handlers_learning.go buildCorrectionFields).
+// the PATCH path (task_corrections.go buildCorrectionFields).
 func guardCategory(p *TaskBuildParams, result *GuardResult) {
 	if p.Item.Category == "" {
 		return

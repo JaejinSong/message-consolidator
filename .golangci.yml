@@ -5,6 +5,7 @@
 #   ctx 전파 → contextcheck
 #   panic 금지 / WhaTap 우회 금지 → forbidigo
 #   명명 일관 → revive
+#   의존 방향(Handler → Service → Store) → depguard
 #
 # v2 스키마 (golangci-lint 2.x). v1 `linters-settings`/`issues.exclude-*` 는
 # 각각 `linters.settings`/`linters.exclusions` 로 이동했습니다.
@@ -18,6 +19,7 @@ linters:
   enable:
     - bodyclose
     - contextcheck
+    - depguard
     - errcheck
     - errorlint
     - forbidigo
@@ -33,6 +35,60 @@ linters:
     - staticcheck
     - unused
   settings:
+    depguard:
+      # Why: locks the one-way Handler -> Service -> Store direction that already holds.
+      # Open inversion: channels/gmail_scan.go imports services, so channels does not deny it yet.
+      # Keep both globs per layer: "**/x/**/*.go" alone does not match files directly under x/.
+      rules:
+        store-layer:
+          list-mode: lax
+          files:
+            - "**/store/*.go"
+            - "**/store/**/*.go"
+          deny:
+            - pkg: message-consolidator/services
+              desc: store must not depend on services
+            - pkg: message-consolidator/handlers
+              desc: store must not depend on handlers
+            - pkg: message-consolidator/scanner
+              desc: store must not depend on scanner
+            - pkg: message-consolidator/channels
+              desc: store must not depend on channels
+            - pkg: message-consolidator/ai
+              desc: store must not depend on ai
+        services-layer:
+          list-mode: lax
+          files:
+            - "**/services/*.go"
+            - "**/services/**/*.go"
+          deny:
+            - pkg: message-consolidator/handlers
+              desc: services must not depend on handlers
+            - pkg: message-consolidator/scanner
+              desc: services must not depend on scanner
+            - pkg: message-consolidator/channels
+              desc: services must not depend on channels
+        channels-layer:
+          list-mode: lax
+          files:
+            - "**/channels/*.go"
+            - "**/channels/**/*.go"
+          deny:
+            - pkg: message-consolidator/scanner
+              desc: channels must not depend on scanner
+            - pkg: message-consolidator/handlers
+              desc: channels must not depend on handlers
+        handlers-no-db:
+          list-mode: lax
+          files:
+            - "**/handlers/*.go"
+            - "**/handlers/**/*.go"
+            - "!$test"
+            # Why: uses db.ListWAMessagesRow only to type an empty slice; the query goes through store.
+            - "!**/handlers/wa_messages_handler.go"
+          deny:
+            - pkg: message-consolidator/db$
+              desc: handlers must query through store or services, not sqlc
     errorlint:
       errorf: true
       asserts: true
