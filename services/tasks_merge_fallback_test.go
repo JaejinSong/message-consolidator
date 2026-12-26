@@ -32,6 +32,18 @@ func TestGenerateSummaryTitle_Fallback(t *testing.T) {
 	}
 }
 
+// Regression: without an AI key the service is built with a nil client, and merging panicked.
+func TestGenerateSummaryTitle_NoAIClient_FallsBack(t *testing.T) {
+	s := NewTasksService(nil, nil)
+	dest := &store.ConsolidatedMessage{Task: "Task A"}
+	sources := []store.ConsolidatedMessage{{Task: "Task B"}}
+
+	got := s.generateSummaryTitle(context.Background(), "test@example.com", dest, sources)
+	if want := "Task A | Task B"; got != want {
+		t.Errorf("want %q, got %q", want, got)
+	}
+}
+
 // MockAIBlank simulates an AI that returns whitespace-only output. The earlier
 // guard (`title != ""`) accepted such strings and silently wiped the dest title.
 type MockAIBlank struct{ payload string }

@@ -42,6 +42,11 @@ func (s *TasksService) MergeTasks(ctx context.Context, email string, targetIDs [
 }
 
 func (s *TasksService) generateSummaryTitle(ctx context.Context, email string, dest *store.ConsolidatedMessage, sources []store.ConsolidatedMessage) string {
+	// Why: the client is nil when no AI key is configured; merging must still work.
+	if s.aiClient == nil {
+		return s.concatenateTitles(dest, sources)
+	}
+
 	inputs := []struct{ Title, Text string }{{dest.Task, dest.OriginalText}}
 	for _, src := range sources {
 		inputs = append(inputs, struct{ Title, Text string }{src.Task, src.OriginalText})
@@ -57,6 +62,10 @@ func (s *TasksService) generateSummaryTitle(ctx context.Context, email string, d
 
 	// Why: [Reliability] AI response blocks/timeouts fallback to simple title concatenation to prevent info loss.
 	logger.Warnf("[TASKS] AI Merge Summary Failed (Error: %v). Falling back to concatenation.", err)
+	return s.concatenateTitles(dest, sources)
+}
+
+func (s *TasksService) concatenateTitles(dest *store.ConsolidatedMessage, sources []store.ConsolidatedMessage) string {
 	titles := make([]string, 0, len(sources)+1)
 	if t := strings.TrimSpace(dest.Task); t != "" {
 		titles = append(titles, t)
