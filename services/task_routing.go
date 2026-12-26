@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"message-consolidator/logger"
 	"message-consolidator/store"
@@ -15,22 +14,6 @@ import (
 // resolve trigger; without this guard a re-fired resolve (e.g. duplicate AI
 // signal, completion-service + scanner overlap) would prepend the prefix again.
 const resolvedPrefixMarker = "[Resolved:"
-
-// runTaskTx wraps a multi-statement task transition in a transaction so partial
-// writes can't leak. If the caller already passes *sql.Tx, the existing tx is
-// reused (caller owns commit/rollback). Nil or *sql.DB ⇒ start a new tx.
-func runTaskTx(ctx context.Context, q store.Querier, email string, fn func(q store.Querier) error) error {
-	if tx, ok := q.(*sql.Tx); ok {
-		return fn(tx)
-	}
-	if err := store.RunInTx(ctx, func(tx *sql.Tx) error {
-		return fn(tx)
-	}); err != nil {
-		return fmt.Errorf("run task transaction: %w", err)
-	}
-	store.InvalidateCache(email)
-	return nil
-}
 
 // HandleTaskState routes task operations based on the AI-determined state.
 // Why: Centralizes task state transitions to ensure consistency.
@@ -291,7 +274,7 @@ func handleUpdate(ctx context.Context, q store.Querier, email string, item store
 	id := *item.ID
 
 	// Why: NormalizeName issues its own DB read (resolveContactIdentity → GetDB().QueryContext).
-	// Inside runTaskTx the tx already holds the only test conn (maxOpen=1, modernc in-memory),
+	// Inside RunMessageTx the tx already holds the only test conn (maxOpen=1, modernc in-memory),
 	// so the normalize-time conn lookup deadlocks until its 3s WithTimeout expires. Pre-normalize
 	// outside the tx — read-only, doesn't depend on tx state — also halves conn pressure in prod.
 	var normalizedAssignee string
@@ -300,7 +283,7 @@ func handleUpdate(ctx context.Context, q store.Querier, email string, item store
 	}
 
 	var dropped bool
-	err := runTaskTx(ctx, q, email, func(q store.Querier) error {
+	err := store.RunMessageTx(ctx, q, email, func(q store.Querier) error {
 		existing, err := validateTargetTask(ctx, q, email, id, msg.Room)
 		// Why: RunInTx may re-run this closure after a lock error, so a failed attempt must not leave dropped=true behind.
 		dropped = err == nil && existing == nil
@@ -370,7 +353,7 @@ func handleResolve(ctx context.Context, q store.Querier, email string, item stor
 	id := *item.ID
 	var dropped bool
 
-	err := runTaskTx(ctx, q, email, func(q store.Querier) error {
+	err := store.RunMessageTx(ctx, q, email, func(q store.Querier) error {
 		existing, err := validateTargetTask(ctx, q, email, id, msg.Room)
 		// Why: RunInTx may re-run this closure after a lock error, so a failed attempt must not leave dropped=true behind.
 		dropped = err == nil && existing == nil
@@ -443,7 +426,7 @@ func handleCancel(ctx context.Context, q store.Querier, email string, item store
 	id := *item.ID
 	var dropped bool
 
-	err := runTaskTx(ctx, q, email, func(q store.Querier) error {
+	err := store.RunMessageTx(ctx, q, email, func(q store.Querier) error {
 		existing, err := validateTargetTask(ctx, q, email, id, msg.Room)
 		// Why: RunInTx may re-run this closure after a lock error, so a failed attempt must not leave dropped=true behind.
 		dropped = err == nil && existing == nil

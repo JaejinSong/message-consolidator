@@ -73,14 +73,13 @@ func ProposeExclusionCandidate(ctx context.Context, q Querier, email string, id 
 	if err != nil {
 		return fmt.Errorf("marshal exclusion candidate: %w", err)
 	}
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		const stmt = `UPDATE messages
 			SET metadata = json_set(COALESCE(NULLIF(metadata, ''), '{}'), '$.` + metaKeyExclusionCandidate + `', json(?))
 			WHERE id = ? AND user_email = ?`
 		if _, err := qw.ExecContext(ctx, stmt, string(payload), int64(id), email); err != nil {
 			return fmt.Errorf("propose exclusion candidate: %w", err)
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -88,7 +87,7 @@ func ProposeExclusionCandidate(ctx context.Context, q Querier, email string, id 
 // DismissExclusionCandidate removes a pending exclusion candidate and stamps the
 // dismissal time so the scan does not re-propose until the repropose window elapses.
 func DismissExclusionCandidate(ctx context.Context, q Querier, email string, id MessageID) error {
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		const stmt = `UPDATE messages SET metadata = json_set(
 				json_remove(COALESCE(NULLIF(metadata, ''), '{}'), '$.` + metaKeyExclusionCandidate + `'),
 				'$.` + metaKeyExclusionDismissedAt + `', ?
@@ -98,7 +97,6 @@ func DismissExclusionCandidate(ctx context.Context, q Querier, email string, id 
 		if _, err := qw.ExecContext(ctx, stmt, dismissedAt, int64(id), email); err != nil {
 			return fmt.Errorf("dismiss exclusion candidate: %w", err)
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -106,7 +104,7 @@ func DismissExclusionCandidate(ctx context.Context, q Querier, email string, id 
 // ConfirmExclusion parks the task (excluded_at=now) and marks the candidate confirmed.
 // Returns sql.ErrNoRows when the task is already done/deleted so callers can 404.
 func ConfirmExclusion(ctx context.Context, q Querier, email string, id MessageID) error {
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		affected, err := db.New(qw).ConfirmExclusion(ctx, db.ConfirmExclusionParams{
 			ID:        int64(id),
 			UserEmail: nullString(email),
@@ -123,7 +121,6 @@ func ConfirmExclusion(ctx context.Context, q Querier, email string, id MessageID
 		if _, err := qw.ExecContext(ctx, stmt, int64(id), email); err != nil {
 			return fmt.Errorf("mark exclusion confirmed: %w", err)
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -131,7 +128,7 @@ func ConfirmExclusion(ctx context.Context, q Querier, email string, id MessageID
 // RestoreExcluded moves a parked task back to active tracking and clears every
 // exclusion marker so the task gets a fresh long-term-unprocessed runway.
 func RestoreExcluded(ctx context.Context, q Querier, email string, id MessageID) error {
-	return withTx(ctx, q, func(qw Querier) error {
+	return RunMessageTx(ctx, q, email, func(qw Querier) error {
 		affected, err := db.New(qw).RestoreExcluded(ctx, db.RestoreExcludedParams{
 			ID:        int64(id),
 			UserEmail: nullString(email),
@@ -152,7 +149,6 @@ func RestoreExcluded(ctx context.Context, q Querier, email string, id MessageID)
 		if _, err := qw.ExecContext(ctx, stmt, int64(id), email); err != nil {
 			return fmt.Errorf("clear exclusion markers: %w", err)
 		}
-		InvalidateCache(email)
 		return nil
 	})
 }
@@ -188,7 +184,7 @@ func AutoRestoreIfExcluded(ctx context.Context, q Querier, email string, id Mess
 	if affected == 0 {
 		return false, nil
 	}
-	InvalidateCache(email)
+	invalidateAfterWrite(q, email)
 	return true, nil
 }
 

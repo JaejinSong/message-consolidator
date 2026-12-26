@@ -13,15 +13,6 @@ import (
 	"message-consolidator/types"
 )
 
-func withTx(ctx context.Context, q Querier, fn func(q Querier) error) error {
-	if q == nil {
-		return RunInTx(ctx, func(tx *sql.Tx) error {
-			return fn(tx)
-		})
-	}
-	return fn(q)
-}
-
 // SaveMessage persists a single message and updates the local cache.
 // Why: Enforces 30-line limit by delegating duplication checks, DB insertion, and cache synchronization to specific helpers.
 // SaveMessage persists a single message and updates the local cache. Supports transactions.
@@ -87,7 +78,10 @@ func SaveMessage(ctx context.Context, q Querier, msg ConsolidatedMessage) (bool,
 		return false, 0, nil
 	}
 
-	InvalidateCacheActive(msg.UserEmail)
+	// Why: a new row is always active, so the archive cache stays valid.
+	if !isCallerTx(q) {
+		InvalidateCacheActive(msg.UserEmail)
+	}
 	return true, MessageID(lastID), nil
 }
 

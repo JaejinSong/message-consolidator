@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Why: handleUpdate now wraps its multi-statement transition in runTaskTx. The auto-tx
+// Why: handleUpdate now wraps its multi-statement transition in RunMessageTx. The auto-tx
 // path (q=nil) must commit task text + subtasks + assignee + source_channels together —
 // regressions to "first failing UPDATE leaves prior writes committed" would let this pass
 // before the wrap and fail after. We pin the success path so any future split is caught.
@@ -71,7 +71,7 @@ func TestHandleUpdate_AutoTx_AppliesAllStatementsTogether(t *testing.T) {
 
 // Why: handleResolve previously dropped AppendOriginalText errors. Wrapped in a tx, both
 // statements must commit atomically when q is nil (auto-tx). This pins the success path so
-// the rollback-on-error semantics introduced by runTaskTx are observable.
+// the rollback-on-error semantics introduced by RunMessageTx are observable.
 func TestHandleResolve_AutoTx_AppliesBothMarkDoneAndAppend(t *testing.T) {
 	cleanup, err := testutil.SetupTestDB(store.InitDB, store.ResetForTest)
 	if err != nil {
@@ -176,7 +176,7 @@ func TestHandleResolve_Idempotent_NoDuplicatePrefix(t *testing.T) {
 	}
 }
 
-// Why: validateTargetTask drops cross-room operations (existing == nil). Under runTaskTx
+// Why: validateTargetTask drops cross-room operations (existing == nil). Under RunMessageTx
 // the auto-tx must commit (no statements ran) and the caller must still receive id=0 with
 // no error — same observable behavior as before the wrapping.
 func TestHandleUpdate_CrossRoomDrop_NoMutation(t *testing.T) {
