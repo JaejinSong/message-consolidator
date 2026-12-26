@@ -1,5 +1,6 @@
 import { TokenUsage } from '../types';
 import { t } from '../i18n';
+import { escapeHTML } from '../utils';
 import { state } from '../state';
 
 /**
@@ -68,7 +69,7 @@ export class TokenUsageCard {
                         <span class="c-token-usage__subvalue">
                             ${this.numberFormatter.format(todayPrompt)} ${labelIn} / ${this.numberFormatter.format(todayCompletion)} ${labelOut}${todayThinkingPart}
                         </span>
-                        <span class="c-token-usage__model-badge">${modelName}</span>
+                        <span class="c-token-usage__model-badge">${escapeHTML(modelName)}</span>
                     </div>
                 </div>
                 <div class="c-token-usage__card">
