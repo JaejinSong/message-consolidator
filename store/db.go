@@ -332,9 +332,10 @@ func runTxOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
+	// Why: deferred so a panic in fn cannot leak the connection with an open tx; a no-op after Commit.
+	defer func() { _ = tx.Rollback() }()
 
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 

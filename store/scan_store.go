@@ -439,6 +439,9 @@ func CloseTargetedThread(ctx context.Context, channelID, threadTS, userEmail str
 		return nil
 	}
 	const stmt = `UPDATE messages SET metadata = json_set(COALESCE(metadata, '{}'), '$.slack_thread_resolved', 1), updated_at = CURRENT_TIMESTAMP WHERE user_email = ? AND source_ts = ?`
-	_, err := GetDB().ExecContext(ctx, stmt, userEmail, threadTS)
-	return err
+	if _, err := GetDB().ExecContext(ctx, stmt, userEmail, threadTS); err != nil {
+		return fmt.Errorf("mark slack thread resolved: %w", err)
+	}
+	InvalidateCache(userEmail)
+	return nil
 }

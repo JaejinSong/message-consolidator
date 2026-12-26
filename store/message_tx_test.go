@@ -479,3 +479,75 @@ func TestRunMessageTx_RollbackKeepsCache(t *testing.T) {
 		t.Errorf("rollback dropped a valid cache: active=%v archive=%v", active, archive)
 	}
 }
+
+func TestRunMessageTx_PanicReleasesConnection(t *testing.T) {
+	// Arrange: one connection, so a leaked tx blocks every later query
+	setupStoreTestDB(t)
+	f := seedTxFixture(t)
+	GetDB().SetMaxOpenConns(1)
+	warmCaches(t, f.email)
+	// Why: the tx context never expires, otherwise its cancellation would hide the leak.
+	txCtx := context.Background()
+	ctx, cancel := context.WithTimeout(txCtx, 5*time.Second)
+	defer cancel()
+
+	// Act
+	recovered := func() (r any) { // any: recover's own type
+		defer func() { r = recover() }()
+		_ = RunMessageTx(txCtx, GetDB(), f.email, func(q Querier) error {
+			if err := MarkMessageDone(txCtx, q, f.email, f.active, true); err != nil {
+				t.Errorf("mark done: %v", err)
+			}
+			var none []error
+			return none[len(f.email)]
+		})
+		return nil
+	}()
+
+	// Assert
+	if recovered == nil {
+		t.Fatal("the panic must reach the caller")
+	}
+	var done bool
+	if err := GetDB().QueryRowContext(ctx, "SELECT done FROM messages WHERE id = ?", int64(f.active)).Scan(&done); err != nil {
+		t.Fatalf("connection unusable after panic: %v", err)
+	}
+	if done {
+		t.Error("write from the panicked tx must roll back")
+	}
+	if active, archive := cacheState(f.email); !active || !archive {
+		t.Errorf("rollback dropped a valid cache: active=%v archive=%v", active, archive)
+	}
+}
+
+func TestCloseTargetedThread_ResolvedFlagVisibleInCaches(t *testing.T) {
+	// Arrange
+	setupFileDB(t)
+	f := seedTxFixture(t)
+	const threadTS = "thread-close-1"
+	if _, err := GetDB().Exec("UPDATE messages SET source_ts = ? WHERE id = ?", threadTS, int64(f.other)); err != nil {
+		t.Fatalf("seed thread: %v", err)
+	}
+	warmCaches(t, f.email)
+
+	// Act
+	if err := CloseTargetedThread(context.Background(), "C1", threadTS, f.email); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// Assert
+	active, _ := readBothLists(t, f.email)
+	found := false
+	for _, m := range active {
+		if m.ID == f.other {
+			found = true
+			if !ParseMetadata(string(m.Metadata)).Has("slack_thread_resolved") {
+				t.Errorf("active list metadata = %s, want slack_thread_resolved", m.Metadata)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("task %d missing from active list", f.other)
+	}
+	assertListsMatchDB(t, f.email)
+}
