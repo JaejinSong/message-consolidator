@@ -254,7 +254,10 @@ const initApp = () => {
             void renderAdminPanel();
         }
     });
-    setTimeout(() => (document.querySelector('[data-tab="receivedTasksTab"]') as HTMLElement)?.click(), 500);
+    // Why: a tab opened from the URL hash must not be replaced by the default tab.
+    if (!hashTab) {
+        setTimeout(() => (document.querySelector('[data-tab="receivedTasksTab"]') as HTMLElement)?.click(), 500);
+    }
 
     initCommitmentsToggle();
 
