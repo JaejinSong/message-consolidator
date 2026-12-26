@@ -44,11 +44,13 @@ export function initMergeControls(onMerged: () => void): void {
 
         desc.innerHTML = msgHtml;
         modal.classList.remove('hidden');
+        // Why: the shared modal closer leaves an inline display:none that would keep it closed.
+        modal.style.display = '';
 
         const confirmBtn = document.getElementById('confirmMergeBtn');
         const handleConfirm = async () => {
+            if (confirmBtn) confirmBtn.onclick = null;
             modal.classList.add('hidden');
-            confirmBtn?.removeEventListener('click', handleConfirm);
             
             try {
                 await api.mergeTasks(sourceIds, destId);
@@ -60,7 +62,8 @@ export function initMergeControls(onMerged: () => void): void {
                 showToast(getErrorMessage(e) || 'Merge failed', 'error');
             }
         };
-        confirmBtn?.addEventListener('click', handleConfirm, { once: true });
+        // Why: assigning replaces the handler of a cancelled dialog, so only the latest selection merges.
+        if (confirmBtn) confirmBtn.onclick = handleConfirm;
     });
 
     document.getElementById('clearSelectionBtn')?.addEventListener('click', () => {
